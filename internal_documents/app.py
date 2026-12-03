@@ -82,6 +82,12 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
         raise ValueError(
             "Staging Internal Documents must use a separate nonproduction hostname"
         )
+    if environment == "staging" and any(
+        urlsplit(endpoint).hostname.rstrip(".").lower()
+        in {"auth.onesa.eu", "account.onesa.eu"}
+        for endpoint in (issuer, account_origin)
+    ):
+        raise ValueError("Staging Internal Documents requires nonproduction Identity hosts")
 
     def page(title, body):
         intranet = (

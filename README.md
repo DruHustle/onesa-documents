@@ -70,6 +70,12 @@ After confirming the private host's readiness, register a single HTTP VPC Servic
 
 Verify anonymous `/api/documents` returns 401, a protected bookmark redirects through Onesa sign-in, and a controlled reader sees only authorized documents after returning. Recheck downloaded bytes and retained bookmark paths against the private source. Removing the binding returns the edge to the 503 maintenance response while preserving the domain, certificate and stored documents. Retain the previous image and private backup for rollback.
 
+### Isolated Oracle staging
+
+Use `deploy/compose.oracle.staging.yaml` on its own with the exact candidate image, a free loopback port, and a private staging environment file. Set the `DOCS_STAGE_*` values for the protected Docs hostname, separate Identity issuer and Account origins, Docs audience and confidential client, mounted client secret, and separate writable staging volume. The app rejects the production Docs and Identity hostnames in staging.
+
+Allow exactly the staged Docs origin plus `/callback` on the staged confidential client. Set the staged Account registration return for `internal-documents` web to that same Docs origin plus `/registration/return`. Start with `docker compose --env-file "$DOCS_STAGE_ENV_FILE" -f deploy/compose.oracle.staging.yaml up -d --wait`. Verify `/readyz` on the staging loopback port before connecting the protected staged route. Use synthetic records and controlled reader, editor, and administrator accounts to qualify staging workflows.
+
 ## Inventory, import and recovery
 
 `inventory/engineering-material.csv` identifies 553 Git-tracked document candidates from nine Onesa repositories by full commit, path and blob hash. It grants neither editorial approval nor reader access. Reconcile protected engineering material, HR, operations, other departmental sources, effective ACLs, cloud storage, aliases and approved versions separately with their owners. Preserve source authorship, stable document/revision/attachment IDs, bookmarks and tenant ACLs. Do not put any private content into this repository, including the HR index at record level.
