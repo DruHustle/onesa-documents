@@ -84,7 +84,7 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
         )
     if environment == "staging" and any(
         urlsplit(endpoint).hostname.rstrip(".").lower()
-        in {"auth.onesa.eu", "account.onesa.eu"}
+        in {"auth.onesa.eu", "account.onesa.eu", "onesa.eu.auth0.com"}
         for endpoint in (issuer, account_origin)
     ):
         raise ValueError("Staging Internal Documents requires nonproduction Identity hosts")

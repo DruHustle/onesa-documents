@@ -908,10 +908,24 @@ class Journeys(unittest.TestCase):
                 "https://AUTH.ONESA.EU.:443",
                 "https://account.onesa.eu",
                 "https://ACCOUNT.ONESA.EU.:443",
+                "https://onesa.eu.auth0.com",
+                "https://ONESA.EU.AUTH0.COM.:8443",
             ):
                 with self.subTest(field=field, origin=origin):
                     with self.assertRaisesRegex(ValueError, "nonproduction Identity hosts"):
                         create(dict(self.cfg, **{field: origin}))
+
+    def test_isolated_staging_accepts_its_own_auth0_tenant_and_account(self):
+        issuer = "https://stage-fixture.eu.auth0.com"
+        account = "https://account-stage.example.test"
+        config = dict(self.cfg, DOCS_ISSUER=issuer, DOCS_ACCOUNT_ORIGIN=account)
+        with TestClient(create(config, keys=self.keys), base_url=WEB, follow_redirects=False) as client:
+            sign_in = client.get("/sign-in")
+            registration = client.get("/register")
+        self.assertEqual(sign_in.status_code, 303)
+        self.assertEqual(registration.status_code, 303)
+        self.assertEqual(urlsplit(sign_in.headers["location"]).hostname, urlsplit(issuer).hostname)
+        self.assertEqual(urlsplit(registration.headers["location"]).hostname, urlsplit(account).hostname)
 
     def test_production_signup_uses_account_host_not_auth0_issuer(self):
         config = dict(
