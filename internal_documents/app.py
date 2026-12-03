@@ -47,18 +47,6 @@ def safe_destination(value):
     return value
 
 
-def page(title, body):
-    return HTMLResponse(
-        '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-        '<link rel="icon" href="/brand/onesa-docs.svg"><title>'
-        + html.escape(title)
-        + "</title><style>:root{color-scheme:light dark}body{max-width:66rem;margin:3rem auto;padding:0 1.25rem;font:1rem/1.6 system-ui}h1{line-height:1.15}pre{white-space:pre-wrap;overflow-wrap:anywhere}article,li{margin:1rem 0}small{display:block}input{font:inherit}</style>"
-        '<header><a href="/">Onesa Internal Documents</a></header><main>'
-        + body
-        + "</main></html>"
-    )
-
-
 class Draft(BaseModel):
     base_revision: str = Field(min_length=1, max_length=256)
     title: str = Field(min_length=1, max_length=512)
@@ -94,6 +82,25 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
         raise ValueError(
             "Staging Internal Documents must use a separate nonproduction hostname"
         )
+
+    def page(title, body):
+        intranet = (
+            '<a href="https://portal.onesa.eu/admin">Portal Admin</a> · '
+            if environment == "production"
+            else ""
+        )
+        return HTMLResponse(
+            '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+            '<link rel="icon" href="/brand/onesa-docs.svg"><title>'
+            + html.escape(title)
+            + "</title><style>:root{color-scheme:light dark}body{max-width:66rem;margin:3rem auto;padding:0 1.25rem;font:1rem/1.6 system-ui}h1{line-height:1.15}pre{white-space:pre-wrap;overflow-wrap:anywhere}article,li{margin:1rem 0}small{display:block}input{font:inherit}</style>"
+            '<header><nav aria-label="Onesa Intranet">'
+            + intranet
+            + '<a href="/">Internal Documents</a></nav></header><main>'
+            + body
+            + "</main></html>"
+        )
+
     audience = cfg["DOCS_AUDIENCE"]
     client = cfg["DOCS_CLIENT_ID"]
     secret_path = cfg.get("DOCS_CLIENT_SECRET_FILE")
@@ -274,17 +281,19 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
                 "DELETE FROM registration_returns WHERE binding=? AND expires>? RETURNING destination",
                 (hash_value(request.cookies.get(REGISTRATION, "")), clock()),
             ).fetchone()
-        parameters = {
-            "next": row["destination"] if row else "/",
-            "registration": "complete",
-        }
-        response = RedirectResponse("/sign-in?" + urlencode(parameters), 303)
+        if row:
+            response = begin_sign_in(row["destination"], reuse_session=True)
+        else:
+            response = RedirectResponse("/sign-in?" + urlencode({"next": "/"}), 303)
         response.delete_cookie(REGISTRATION, secure=True, httponly=True, samesite="lax")
         return response
 
     @app.get("/sign-in")
-    def sign_in(next: str = "/", registration: str = ""):
-        target = safe_destination(next)
+    def sign_in(next: str = "/"):
+        return begin_sign_in(next)
+
+    def begin_sign_in(destination, *, reuse_session=False):
+        target = safe_destination(destination)
         state, binding, verifier, nonce = [secrets.token_urlsafe(36) for _ in range(4)]
         with catalog.connection(database) as db:
             db.execute("DELETE FROM challenges WHERE expires<=?", (clock(),))
@@ -316,7 +325,7 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
             "code_challenge": challenge,
             "code_challenge_method": "S256",
         }
-        if registration == "complete":
+        if reuse_session:
             parameters["prompt"] = "none"
         url = issuer + "authorize?" + urlencode(parameters)
         response = RedirectResponse(url, 303)
@@ -342,7 +351,10 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
 
     @app.get("/callback")
     def callback(
-        request: Request, state: str, code: str = "", error: str = "",
+        request: Request,
+        state: str,
+        code: str = "",
+        error: str = "",
         error_description: str = "",
     ):
         with catalog.connection(database) as db:
@@ -361,10 +373,11 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
             + html.escape(urlencode({"next": tx["destination"]}))
             + '">Retry sign-in for this document</a>'
             + '<p><a href="/register?' + html.escape(urlencode({"next": tx["destination"]}))
-            + '">Create an Onesa account</a></p><p><a href="/register?'
+            + '">Create account</a></p><p><a href="/register?'
             + html.escape(urlencode({"audience": "admin", "next": tx["destination"]}))
             + '">Request administrator access</a></p>'
         )
+
         def sign_in_problem(title, message, status):
             result = page(title, f"<h1>{title}</h1><p>{message}</p>" + retry)
             result.status_code = status
@@ -379,21 +392,21 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
                 403,
             )
 
+        if error or not code:
+            if (
+                error == "access_denied"
+                and error_description == "Onesa access is unavailable for this application."
+            ):
+                return approval_required()
+            if error in ("login_required", "interaction_required", "consent_required"):
+                return sign_in_problem(
+                    "Sign in to Internal Documents",
+                    "Sign in to continue to your original destination.",
+                    200,
+                )
+            return sign_in_problem("Sign-in interrupted", "Sign-in could not finish.", 200)
+
         try:
-            if not code:
-                if (
-                    error == "access_denied"
-                    and error_description == "Onesa access is unavailable for this application."
-                ):
-                    return approval_required()
-                if error in ("login_required", "interaction_required", "consent_required"):
-                    return sign_in_problem(
-                        "Sign in to Internal Documents",
-                        "Onesa could not reuse your sign-in session. "
-                        "If you requested access, wait for your administrator to approve it before signing in.",
-                        200,
-                    )
-                return sign_in_problem("Sign-in interrupted", "Sign-in could not finish.", 200)
             tokens = (exchange or get_tokens)(code, tx["verifier"])
             # Treat malformed upstream JSON exactly like an unavailable token
             # response. A non-object (or non-string token fields) previously
@@ -633,7 +646,7 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
                 "<h1>Internal Documents</h1>"
                 "<p>Onesa team members with approved access can find company documents, "
                 "read revision history, and download files they have permission to use.</p>"
-                '<p><a href="/sign-in">Sign in with Onesa</a> · '
+                '<p><a href="/sign-in">Sign in</a> · '
                 '<a href="/register">Create an Onesa account</a></p>',
             )
         uid = web_identity(request)

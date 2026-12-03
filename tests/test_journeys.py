@@ -178,6 +178,7 @@ class Journeys(unittest.TestCase):
         self.assertIn("Onesa team members", guest.text)
         self.assertIn('href="/sign-in"', guest.text)
         self.assertIn('href="/register"', guest.text)
+        self.assertNotIn("https://portal.onesa.eu/admin", guest.text)
         for private_value in (BOOKMARK, "Test pump drawing", "drawing.pdf", "Manage Onesa administrators"):
             self.assertNotIn(private_value, guest.text)
         self.assertEqual(self.client.get("/api/documents").status_code, 401)
@@ -195,48 +196,52 @@ class Journeys(unittest.TestCase):
                 "product": ["internal-documents"], "platform": ["web"], "audience": [audience],
             })
             self.assertNotIn(bookmark, start.headers["location"])
+            unbound = self.start().get("/registration/return")
+            self.assertEqual(parse_qs(urlsplit(unbound.headers["location"]).query)["next"], ["/"])
             resume = self.client.get("/registration/return")
-            self.assertEqual(parse_qs(urlsplit(resume.headers["location"]).query)["next"], [bookmark])
-            oidc = self.client.get(resume.headers["location"])
-            self.assertEqual(urlsplit(oidc.headers["location"]).path, "/authorize")
-            self.auth = parse_qs(urlsplit(oidc.headers["location"]).query)
+            self.assertEqual(resume.status_code, 303)
+            authorization = urlsplit(resume.headers["location"])
+            self.assertEqual(authorization.netloc, "identity.example.test")
+            self.assertEqual(authorization.path, "/authorize")
+            self.auth = parse_qs(authorization.query)
             self.assertEqual(self.auth["prompt"], ["none"])
+            self.assertEqual(self.auth["code_challenge_method"], ["S256"])
             self.assertEqual(self.client.get("/api/documents").status_code, 401)
-            approved = self.client.get(
-                "/callback", params={"code": "fixture-code", "state": self.auth["state"][0]}
-            )
+            approved = self.client.get("/callback", params={
+                "code": "fixture-code", "state": self.auth["state"][0],
+            })
             self.assertEqual(approved.status_code, 303)
             self.assertEqual(approved.headers["location"], bookmark)
             self.assertEqual(self.client.get("/api/documents").status_code, 200)
             replay = self.client.get("/registration/return")
-            self.assertEqual(parse_qs(urlsplit(replay.headers["location"]).query), {
-                "next": ["/"], "registration": ["complete"],
-            })
-            replay_oidc = self.client.get(replay.headers["location"])
-            self.assertEqual(parse_qs(urlsplit(replay_oidc.headers["location"]).query)["prompt"], ["none"])
+            self.assertEqual(parse_qs(urlsplit(replay.headers["location"]).query)["next"], ["/"])
+            interactive = self.client.get("/sign-in", params={"registration": "complete"})
+            self.assertNotIn("prompt", parse_qs(urlsplit(interactive.headers["location"]).query))
         self.assertEqual(self.client.get("/register", params={"next": "https://other.example/"}).status_code, 400)
 
-    def test_unapproved_signup_returns_to_docs_with_a_local_retry(self):
-        for error, status, heading in (
-            ("access_denied", 403, "Internal Documents access requires approval"),
-            ("login_required", 200, "Sign in to Internal Documents"),
+    def test_interrupted_signup_keeps_a_local_interactive_retry_to_the_bookmark(self):
+        for error, description, status, heading in (
+            ("access_denied", "Onesa access is unavailable for this application.",
+             403, "Internal Documents access requires approval"),
+            ("login_required", "<script>fixture message</script>", 200, "Sign in to Internal Documents"),
         ):
             with self.subTest(error=error):
                 self.client.get("/register", params={"next": BOOKMARK})
                 resume = self.client.get("/registration/return")
-                oidc = self.client.get(resume.headers["location"])
-                auth = parse_qs(urlsplit(oidc.headers["location"]).query)
+                auth = parse_qs(urlsplit(resume.headers["location"]).query)
                 self.assertEqual(auth["prompt"], ["none"])
-                denied = self.client.get("/callback", params={
-                    "state": auth["state"][0],
-                    "error": error,
-                    "error_description": "Onesa access is unavailable for this application.",
+                callback = self.client.get("/callback", params={
+                    "state": auth["state"][0], "error": error, "error_description": description,
                 })
-                self.assertEqual(denied.status_code, status)
-                self.assertIn(heading, denied.text)
-                self.assertIn('%2Fdocs%2Farchitecture%2FONESA_DESIGN_SYSTEM', denied.text)
-                self.assertNotIn("Test pump drawing", denied.text)
+                self.assertEqual(callback.status_code, status)
+                self.assertIn(heading, callback.text)
+                self.assertNotIn(description, callback.text)
                 self.assertEqual(self.client.get("/api/documents").status_code, 401)
+                retry_path = "/sign-in?next=%2Fdocs%2Farchitecture%2FONESA_DESIGN_SYSTEM"
+                self.assertIn(f'href="{retry_path}"', callback.text)
+                self.assertEqual(self.client.get("/callback", params={"state": auth["state"][0]}).status_code, 400)
+                interactive = self.client.get(retry_path)
+                self.assertNotIn("prompt", parse_qs(urlsplit(interactive.headers["location"]).query))
 
     def test_file_mounted_client_secret_is_used_at_token_exchange(self):
         secret_file = self.root / "client-secret"
@@ -931,7 +936,7 @@ class Journeys(unittest.TestCase):
                 create(dict(self.cfg, DOCS_ORIGIN=public))
         with self.assertRaisesRegex(ValueError, "dedicated internal origin"):
             create(dict(self.cfg, DOCS_ENVIRONMENT="production"))
-        create(
+        production = create(
             dict(
                 self.cfg,
                 DOCS_ORIGIN="https://docs.internal.onesa.eu",
@@ -939,6 +944,11 @@ class Journeys(unittest.TestCase):
                 DOCS_ENVIRONMENT="production",
             )
         )
+        with TestClient(production, base_url="https://docs.internal.onesa.eu") as client:
+            guest = client.get("/")
+        self.assertEqual(guest.status_code, 200)
+        self.assertIn('href="https://portal.onesa.eu/admin">Portal Admin</a>', guest.text)
+        self.assertNotIn(BOOKMARK, guest.text)
 
     def test_import_rejects_missing_collection_without_legacy_attestation(self):
         from copy import deepcopy
