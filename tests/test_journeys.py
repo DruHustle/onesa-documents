@@ -895,6 +895,18 @@ class Journeys(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "separate nonproduction hostname"):
                     create(dict(self.cfg, DOCS_ORIGIN=equivalent))
 
+    def test_staging_rejects_production_identity_hosts(self):
+        for field in ("DOCS_ISSUER", "DOCS_ACCOUNT_ORIGIN"):
+            for origin in (
+                "https://auth.onesa.eu",
+                "https://AUTH.ONESA.EU.:443",
+                "https://account.onesa.eu",
+                "https://ACCOUNT.ONESA.EU.:443",
+            ):
+                with self.subTest(field=field, origin=origin):
+                    with self.assertRaisesRegex(ValueError, "nonproduction Identity hosts"):
+                        create(dict(self.cfg, **{field: origin}))
+
     def test_production_signup_uses_account_host_not_auth0_issuer(self):
         config = dict(
             self.cfg,
