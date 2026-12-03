@@ -82,6 +82,12 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
         raise ValueError(
             "Staging Internal Documents must use a separate nonproduction hostname"
         )
+    if environment == "staging" and any(
+        urlsplit(endpoint).hostname.rstrip(".").lower()
+        in {"auth.onesa.eu", "account.onesa.eu"}
+        for endpoint in (issuer, account_origin)
+    ):
+        raise ValueError("Staging Internal Documents requires nonproduction Identity hosts")
 
     def page(title, body):
         intranet = (
@@ -263,8 +269,6 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
         if audience not in ("user", "admin"):
             raise HTTPException(400, "Choose user or administrator registration")
         target = safe_destination(next)
-        if audience == "admin":
-            return RedirectResponse(account_origin + "/access?product=internal-documents&role=administrator", 303)
         binding = secrets.token_urlsafe(32)
         with catalog.connection(database) as db:
             db.execute("DELETE FROM registration_returns WHERE expires<=?", (clock(),))
@@ -283,13 +287,19 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
                 "DELETE FROM registration_returns WHERE binding=? AND expires>? RETURNING destination",
                 (hash_value(request.cookies.get(REGISTRATION, "")), clock()),
             ).fetchone()
-        response = RedirectResponse("/sign-in?" + urlencode({"next": row["destination"] if row else "/"}), 303)
+        if row:
+            response = begin_sign_in(row["destination"], reuse_session=True)
+        else:
+            response = RedirectResponse("/sign-in?" + urlencode({"next": "/"}), 303)
         response.delete_cookie(REGISTRATION, secure=True, httponly=True, samesite="lax")
         return response
 
     @app.get("/sign-in")
     def sign_in(next: str = "/"):
-        target = safe_destination(next)
+        return begin_sign_in(next)
+
+    def begin_sign_in(destination, *, reuse_session=False):
+        target = safe_destination(destination)
         state, binding, verifier, nonce = [secrets.token_urlsafe(36) for _ in range(4)]
         with catalog.connection(database) as db:
             db.execute("DELETE FROM challenges WHERE expires<=?", (clock(),))
@@ -310,23 +320,20 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
             .rstrip(b"=")
             .decode()
         )
-        url = (
-            issuer
-            + "authorize?"
-            + urlencode(
-                {
-                    "client_id": client,
-                    "response_type": "code",
-                    "redirect_uri": origin + "/callback",
-                    "scope": "openid",
-                    "audience": audience,
-                    "state": state,
-                    "nonce": nonce,
-                    "code_challenge": challenge,
-                    "code_challenge_method": "S256",
-                }
-            )
-        )
+        parameters = {
+            "client_id": client,
+            "response_type": "code",
+            "redirect_uri": origin + "/callback",
+            "scope": "openid",
+            "audience": audience,
+            "state": state,
+            "nonce": nonce,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        }
+        if reuse_session:
+            parameters["prompt"] = "none"
+        url = issuer + "authorize?" + urlencode(parameters)
         response = RedirectResponse(url, 303)
         response.set_cookie(
             STATE, binding, secure=True, httponly=True, samesite="lax", max_age=600
@@ -349,7 +356,13 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
         return res.json()
 
     @app.get("/callback")
-    def callback(request: Request, state: str, code: str = ""):
+    def callback(
+        request: Request,
+        state: str,
+        code: str = "",
+        error: str = "",
+        error_description: str = "",
+    ):
         with catalog.connection(database) as db:
             tx = db.execute(
                 "DELETE FROM challenges WHERE state=? AND binding=? AND expires>? RETURNING *",
@@ -362,17 +375,44 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
         if not tx:
             raise HTTPException(400, "Return to the document to start sign-in again")
         retry = (
-            '<p>Sign-in could not finish.</p><a href="/sign-in?'
+            '<a href="/sign-in?'
             + html.escape(urlencode({"next": tx["destination"]}))
             + '">Retry sign-in for this document</a>'
             + '<p><a href="/register?' + html.escape(urlencode({"next": tx["destination"]}))
-            + '" >Sign up</a></p><p><a href="/register?'
+            + '">Sign up</a></p><p><a href="/register?'
             + html.escape(urlencode({"audience": "admin", "next": tx["destination"]}))
             + '">Request administrator access</a></p>'
         )
+
+        def sign_in_problem(title, message, status):
+            result = page(title, f"<h1>{title}</h1><p>{message}</p>" + retry)
+            result.status_code = status
+            result.delete_cookie(STATE, secure=True, httponly=True, samesite="lax")
+            return result
+
+        def approval_required():
+            return sign_in_problem(
+                "Internal Documents access requires approval",
+                "If you requested access, wait for your Onesa administrator to review it. "
+                "If your access is already approved, try signing in again.",
+                403,
+            )
+
+        if error or not code:
+            if (
+                error == "access_denied"
+                and error_description == "Onesa access is unavailable for this application."
+            ):
+                return approval_required()
+            if error in ("login_required", "interaction_required", "consent_required"):
+                return sign_in_problem(
+                    "Sign in to Internal Documents",
+                    "Sign in to continue to your original destination.",
+                    200,
+                )
+            return sign_in_problem("Sign-in interrupted", "Sign-in could not finish.", 200)
+
         try:
-            if not code:
-                return page("Sign-in interrupted", retry)
             tokens = (exchange or get_tokens)(code, tx["verifier"])
             # Treat malformed upstream JSON exactly like an unavailable token
             # response. A non-object (or non-string token fields) previously
@@ -401,11 +441,9 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
                 raise jwt.InvalidTokenError("OIDC authorized party missing")
             account(access)
         except PermissionError:
-            raise HTTPException(403, "Internal Documents access required")
+            return approval_required()
         except (KeyError, ValueError, httpx.HTTPError, jwt.PyJWTError, KeysUnavailable):
-            result = page("Retry sign-in", retry)
-            result.status_code = 503
-            return result
+            return sign_in_problem("Retry sign-in", "Sign-in could not finish.", 503)
         session = secrets.token_urlsafe(48)
         with catalog.connection(database) as db:
             db.execute(

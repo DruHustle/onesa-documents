@@ -1,0 +1,35 @@
+name: onesa-internal-documents-staging
+
+services:
+  documents:
+    image: "${DOCS_STAGE_IMAGE:?Set the locally built commit-tagged staging image}"
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      DOCS_ENVIRONMENT: staging
+      DOCS_ORIGIN: "${DOCS_STAGE_ORIGIN:?Set the protected staging Documents HTTPS origin}"
+      DOCS_ISSUER: "${DOCS_STAGE_ISSUER:?Set the separate staging HTTPS issuer}"
+      DOCS_ACCOUNT_ORIGIN: "${DOCS_STAGE_ACCOUNT_ORIGIN:?Set the separate staging Account HTTPS origin}"
+      DOCS_AUDIENCE: "${DOCS_STAGE_AUDIENCE:?Set the staging Docs API audience}"
+      DOCS_CLIENT_ID: "${DOCS_STAGE_CLIENT_ID:?Set the confidential staging Docs client ID}"
+      DOCS_CLIENT_SECRET_FILE: /run/secrets/docs_client_secret
+      DOCS_AUTH0_LOGOUT_ENABLED: "${DOCS_STAGE_AUTH0_LOGOUT_ENABLED:-false}"
+      DOCS_DATA: /srv/docs
+    secrets:
+      - docs_client_secret
+    ports:
+      - "127.0.0.1:${DOCS_STAGE_HOST_PORT:?Set the staging-only loopback port}:8000"
+    volumes:
+      - type: bind
+        source: "${DOCS_STAGE_VOLUME:?Set the separate staging data directory}"
+        target: /srv/docs
+        bind:
+          create_host_path: false
+
+secrets:
+  docs_client_secret:
+    file: "${DOCS_STAGE_CLIENT_SECRET_PATH:?Set the protected staging Docs client secret path}"
