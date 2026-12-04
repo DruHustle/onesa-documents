@@ -7,7 +7,7 @@ import time
 import unittest
 from unittest.mock import patch
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
 import jwt
@@ -176,8 +176,8 @@ class Journeys(unittest.TestCase):
         self.assertEqual(guest.headers["cache-control"], "private, no-store")
         self.assertNotIn("set-cookie", guest.headers)
         self.assertIn("Onesa team members", guest.text)
-        self.assertIn('href="/sign-in"', guest.text)
-        self.assertIn('href="/register"', guest.text)
+        self.assertIn('href="/sign-in">Sign in</a>', guest.text)
+        self.assertIn('href="/register">Sign up</a>', guest.text)
         self.assertNotIn("https://portal.onesa.eu/admin", guest.text)
         for private_value in (BOOKMARK, "Test pump drawing", "drawing.pdf", "Manage Onesa administrators"):
             self.assertNotIn(private_value, guest.text)
@@ -239,6 +239,12 @@ class Journeys(unittest.TestCase):
                 self.assertEqual(self.client.get("/api/documents").status_code, 401)
                 retry_path = "/sign-in?next=%2Fdocs%2Farchitecture%2FONESA_DESIGN_SYSTEM"
                 self.assertIn(f'href="{retry_path}"', callback.text)
+                bookmark_parameter = urlencode({"next": BOOKMARK})
+                self.assertIn(f'href="/register?{bookmark_parameter}">Sign up</a>', callback.text)
+                self.assertIn(
+                    f'href="/register?audience=admin&amp;{bookmark_parameter}">Request administrator access</a>',
+                    callback.text,
+                )
                 self.assertEqual(self.client.get("/callback", params={"state": auth["state"][0]}).status_code, 400)
                 interactive = self.client.get(retry_path)
                 self.assertNotIn("prompt", parse_qs(urlsplit(interactive.headers["location"]).query))

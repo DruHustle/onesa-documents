@@ -379,7 +379,7 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
             + html.escape(urlencode({"next": tx["destination"]}))
             + '">Retry sign-in for this document</a>'
             + '<p><a href="/register?' + html.escape(urlencode({"next": tx["destination"]}))
-            + '">Create account</a></p><p><a href="/register?'
+            + '">Sign up</a></p><p><a href="/register?'
             + html.escape(urlencode({"audience": "admin", "next": tx["destination"]}))
             + '">Request administrator access</a></p>'
         )
@@ -653,7 +653,7 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
                 "<p>Onesa team members with approved access can find company documents, "
                 "read revision history, and download files they have permission to use.</p>"
                 '<p><a href="/sign-in">Sign in</a> · '
-                '<a href="/register">Create an Onesa account</a></p>',
+                '<a href="/register">Sign up</a></p>',
             )
         uid = web_identity(request)
         if isinstance(uid, Response):
