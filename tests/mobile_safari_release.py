@@ -169,19 +169,32 @@ def main():
         item("Anonymous fetch of the linked public PDF", public_pdf)
 
         def portal_entry():
-            goto("https://portal.onesa.eu/admin")
-            def visible_sign_in():
-                return js("""return /sign in|log in|continue with|sign-in/i.test(document.body.innerText)""")
-            until(visible_sign_in)
-            location = urlsplit(run("GET", "/url"))
-            return {"passed": location.hostname == "portal.onesa.eu",
-                    "host": location.hostname, "path": location.path, "sign_in_visible": True}
+            # Signed out, the Portal sends administrators straight to Onesa sign-in.
+            goto("https://portal.onesa.eu/admin", redirect_hosts=("auth.onesa.eu",))
+            def sign_in_entry():
+                current = urlsplit(run("GET", "/url"))
+                if current.scheme == "https" and current.hostname == "auth.onesa.eu":
+                    return current
+                if (current.hostname == "portal.onesa.eu" and current.path != "/api/v1/auth/managed/retry"
+                        and js("""return /sign in|log in|continue with|sign-in/i.test(document.body.innerText)""")):
+                    return current
+            location = until(sign_in_entry, seconds=30)
+            return {"passed": True, "host": location.hostname, "path": location.path, "sign_in_visible": True}
         item("Company Portal signed-out administration", portal_entry)
 
         def internal_entry():
-            # A real protected bookmark starts a fresh, browser-bound transaction.
-            # The bare issuer hostname redirects to the company homepage.
-            goto("https://docs.internal.onesa.eu/", redirect_hosts=("auth.onesa.eu",))
+            # Signed out, Internal Documents shows its landing page; its Sign in link
+            # starts a fresh, browser-bound transaction with Onesa Identity.
+            landing = goto("https://docs.internal.onesa.eu/")
+            if landing.hostname != "docs.internal.onesa.eu":
+                raise RuntimeError("Internal Documents landing page was not reached")
+            until(lambda: find('a[href="/sign-in"]'))
+            # Follow the visible Sign in link's own address; SafariDriver taps on
+            # plain links are not reliable on the simulator.
+            target = js("return new URL(document.querySelector('a[href=\"/sign-in\"]').href).href")
+            if urlsplit(target).hostname != "docs.internal.onesa.eu" or urlsplit(target).path != "/sign-in":
+                raise RuntimeError("Internal Documents Sign in link points elsewhere")
+            goto(target, redirect_hosts=("auth.onesa.eu",))
             def provider_location():
                 current = urlsplit(run("GET", "/url"))
                 if current.scheme == "https" and current.hostname == "auth.onesa.eu":

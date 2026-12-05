@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   document-journeys:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(!github.event.pull_request.head.repo.fork && vars.ONESA_LINUX_RUNNER || '"ubuntu-24.04"') }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -20,4 +20,9 @@ jobs:
       - run: python -m pip install -r requirements.txt
       - run: python -m unittest discover -s tests -v
       - run: python -m unittest discover -s public/tests -v
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+      - name: Verify provisioned Node runtime
+        run: node -e "if (process.versions.node.split('.')[0] !== '24') process.exit(1)"
       - run: node --test tests/internal-documents-worker.test.mjs
