@@ -169,19 +169,26 @@ def main():
         item("Anonymous fetch of the linked public PDF", public_pdf)
 
         def portal_entry():
-            goto("https://portal.onesa.eu/admin")
-            def visible_sign_in():
-                return js("""return /sign in|log in|continue with|sign-in/i.test(document.body.innerText)""")
-            until(visible_sign_in)
-            location = urlsplit(run("GET", "/url"))
-            return {"passed": location.hostname == "portal.onesa.eu",
-                    "host": location.hostname, "path": location.path, "sign_in_visible": True}
+            # Signed out, the Portal sends administrators straight to Onesa sign-in.
+            goto("https://portal.onesa.eu/admin", redirect_hosts=("auth.onesa.eu",))
+            def sign_in_entry():
+                current = urlsplit(run("GET", "/url"))
+                if current.scheme == "https" and current.hostname == "auth.onesa.eu":
+                    return current
+                if (current.hostname == "portal.onesa.eu" and current.path != "/api/v1/auth/managed/retry"
+                        and js("""return /sign in|log in|continue with|sign-in/i.test(document.body.innerText)""")):
+                    return current
+            location = until(sign_in_entry, seconds=30)
+            return {"passed": True, "host": location.hostname, "path": location.path, "sign_in_visible": True}
         item("Company Portal signed-out administration", portal_entry)
 
         def internal_entry():
-            # A real protected bookmark starts a fresh, browser-bound transaction.
-            # The bare issuer hostname redirects to the company homepage.
+            # Signed out, Internal Documents shows its landing page; its Sign in link
+            # starts a fresh, browser-bound transaction with Onesa Identity.
             goto("https://docs.internal.onesa.eu/", redirect_hosts=("auth.onesa.eu",))
+            if urlsplit(run("GET", "/url")).hostname != "auth.onesa.eu":
+                link = until(lambda: find('a[href="/sign-in"]'))
+                run("POST", f"/element/{link}/click", {})
             def provider_location():
                 current = urlsplit(run("GET", "/url"))
                 if current.scheme == "https" and current.hostname == "auth.onesa.eu":
