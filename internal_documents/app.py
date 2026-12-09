@@ -13,8 +13,14 @@ from uuid import uuid4
 import httpx
 import jwt
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exception_handlers import (
+    http_exception_handler,
+    request_validation_exception_handler,
+)
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import catalog
 from .oidc import PRODUCT, PRODUCTS, Keys, KeysUnavailable, account, https_origin
@@ -22,6 +28,39 @@ from .oidc import PRODUCT, PRODUCTS, Keys, KeysUnavailable, account, https_origi
 SESSION = "__Host-docs-session"
 STATE = "__Host-docs-challenge"
 REGISTRATION = "__Host-docs-registration"
+EXPIRED_SIGN_IN = "Return to the document to start sign-in again"
+SIGN_OUT = '<form method="post" action="/logout"><button>Sign out</button></form>'
+STYLE = (
+    ":root{color-scheme:light dark;--bg:#f5f7fa;--fg:#14191f;--muted:#5a6472;--card:#fff;"
+    "--line:#d9dee5;--accent:#1d5bd6;--on-accent:#fff}"
+    "@media (prefers-color-scheme:dark){:root{--bg:#0e1217;--fg:#e7ebf0;--muted:#a3acb9;"
+    "--card:#161b22;--line:#2b323c;--accent:#82acff;--on-accent:#0a1324}}"
+    "*{box-sizing:border-box}"
+    "body{margin:0;background:var(--bg);color:var(--fg);font:1rem/1.6 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif}"
+    "header{background:var(--card);border-bottom:1px solid var(--line)}"
+    "header nav{max-width:66rem;margin:0 auto;padding:.6rem 1.25rem;display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1.25rem}"
+    "header form{margin:0}"
+    ".brand{display:flex;align-items:center;gap:.5rem;font-weight:600;color:var(--fg);text-decoration:none;margin-right:auto}"
+    "main{max-width:66rem;margin:2rem auto 3rem;padding:0 1.25rem}"
+    "h1{line-height:1.2;margin:.25rem 0 1rem}"
+    "a{color:var(--accent)}"
+    "a:focus-visible,button:focus-visible,input:focus-visible,textarea:focus-visible,summary:focus-visible"
+    "{outline:3px solid var(--accent);outline-offset:2px}"
+    "button,.button{display:inline-block;font:inherit;line-height:1.2;padding:.55rem 1rem;border-radius:.5rem;"
+    "border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer;text-decoration:none}"
+    ".primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}"
+    ".actions{display:flex;flex-wrap:wrap;gap:.75rem;margin:1.5rem 0}"
+    "input,textarea{font:inherit;width:100%;margin-top:.25rem;padding:.5rem .75rem;border:1px solid var(--line);"
+    "border-radius:.5rem;background:var(--card);color:var(--fg)}"
+    "label{display:block;margin:.75rem 0}"
+    "form[role=search]{display:flex;flex-wrap:wrap;align-items:end;gap:.75rem;margin:1rem 0 1.5rem}"
+    "form[role=search] label{flex:1 1 16rem;margin:0}"
+    "pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;background:var(--card);"
+    "border:1px solid var(--line);border-radius:.5rem;padding:1rem 1.25rem}"
+    "ul.documents{list-style:none;padding:0}"
+    "ul.documents li{background:var(--card);border:1px solid var(--line);border-radius:.5rem;padding:.75rem 1rem;margin:.75rem 0}"
+    "article,li{margin:1rem 0}small{display:block;color:var(--muted)}"
+)
 
 
 def hash_value(value):
@@ -89,23 +128,86 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
     ):
         raise ValueError("Staging Internal Documents requires nonproduction Identity hosts")
 
-    def page(title, body):
+    def page(title, body, *, signed_in=False):
         intranet = (
-            '<a href="https://portal.onesa.eu/admin">Portal Admin</a> · '
+            '<a href="https://portal.onesa.eu/admin">Portal Admin</a>'
             if environment == "production"
             else ""
         )
+        heading = title if title == "Internal Documents" else title + " · Internal Documents"
         return HTMLResponse(
             '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
             '<link rel="icon" href="/brand/onesa-docs.svg"><title>'
-            + html.escape(title)
-            + "</title><style>:root{color-scheme:light dark}body{max-width:66rem;margin:3rem auto;padding:0 1.25rem;font:1rem/1.6 system-ui}h1{line-height:1.15}pre{white-space:pre-wrap;overflow-wrap:anywhere}article,li{margin:1rem 0}small{display:block}input{font:inherit}</style>"
-            '<header><nav aria-label="Onesa Intranet">'
+            + html.escape(heading)
+            + "</title><style>" + STYLE + "</style>"
+            '<header><nav aria-label="Onesa Intranet"><a class="brand" href="/">'
+            '<img src="/brand/onesa-docs.svg" alt="" width="28" height="28">Internal Documents</a>'
             + intranet
-            + '<a href="/">Internal Documents</a></nav></header><main>'
+            + (SIGN_OUT if signed_in else "")
+            + "</nav></header><main>"
             + body
             + "</main></html>"
         )
+
+    def problem_page(request, status, detail, headers=None):
+        """Explain an error to a browser visitor instead of returning raw JSON."""
+        signed_in = bool(request.cookies.get(SESSION))
+        actions = '<a class="button" href="/">Go to Internal Documents</a>'
+        hint = ""
+        if status == 404 and detail == "Document unavailable":
+            title = "Document unavailable"
+            message = (
+                "This document doesn't exist, or your Onesa account doesn't have access to it. "
+                "Ask the document owner to share it with you."
+            )
+            if signed_in:
+                hint = "<p>Signed in with a different Onesa account? Sign out, then sign in again.</p>"
+        elif status == 404:
+            title, message = "Page not found", "This address is not an Internal Documents page."
+        elif status == 400 and detail == EXPIRED_SIGN_IN:
+            title = "Sign-in expired"
+            message = "This sign-in attempt expired or was already used. Start again to continue."
+            if not signed_in:
+                actions = '<a class="button primary" href="/sign-in">Sign in again</a>' + actions
+        elif status == 401:
+            title, message = "Sign in to Internal Documents", "Sign in to continue."
+            actions = '<a class="button primary" href="/sign-in">Sign in</a>'
+        elif status == 403 and detail == "Product access required":
+            title = "Internal Documents access requires approval"
+            message = (
+                "Your Onesa account doesn't have Internal Documents access yet. If you requested "
+                "access, wait for your Onesa administrator to review it."
+            )
+            # Home would only show this page again; offer to switch accounts.
+            actions = SIGN_OUT if signed_in else ""
+        elif status == 403 and detail == "Document editor required":
+            title, message = "Editing not available", "You can read this document, but your account can't edit it."
+        elif status == 403:
+            title, message = "Request blocked", "Return to Internal Documents and try again."
+        elif status == 413:
+            title, message = "Draft too large", "Shorten the document text and save again."
+        elif status in (400, 422):
+            title = "Request not accepted"
+            message = (
+                detail + "."
+                if isinstance(detail, str) and detail and detail != "Bad Request"
+                else "Check the address and try again."
+            )
+        elif status >= 500:
+            title, message = "Internal Documents is temporarily unavailable", "Try again in a few minutes."
+        else:
+            title, message = "Something went wrong", "Return to Internal Documents and try again."
+        response = page(
+            title,
+            "<h1>" + html.escape(title) + "</h1><p>" + html.escape(message) + "</p>" + hint
+            + '<div class="actions">' + actions + "</div>",
+            # The approval page already offers sign-out in its body.
+            signed_in=signed_in and detail != "Product access required",
+        )
+        response.status_code = status
+        if headers:
+            response.headers.update(headers)
+        return response
 
     audience = cfg["DOCS_AUDIENCE"]
     client = cfg["DOCS_CLIENT_ID"]
@@ -186,9 +288,34 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
                 "X-Content-Type-Options": "nosniff",
                 "Referrer-Policy": "same-origin",
                 "Content-Security-Policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+                # The service is only reachable through its HTTPS origin.
+                "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+                # Even the signed-out overview is an intranet page.
+                "X-Robots-Tag": "noindex, nofollow",
             }
         )
         return response
+
+    def wants_html(request):
+        path = request.url.path
+        return (
+            not path.startswith("/api/")
+            and path not in ("/healthz", "/readyz")
+            and "text/html" in request.headers.get("accept", "").lower()
+        )
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_problem(request, exc):
+        # API clients, health probes and non-browser callers keep JSON errors.
+        if not wants_html(request):
+            return await http_exception_handler(request, exc)
+        return problem_page(request, exc.status_code, exc.detail, exc.headers)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request, exc):
+        if not wants_html(request):
+            return await request_validation_exception_handler(request, exc)
+        return problem_page(request, 422, None)
 
     def identity(request):
         auth = request.headers.get("authorization", "")
@@ -295,10 +422,14 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
         return response
 
     @app.get("/sign-in")
-    def sign_in(next: str = "/"):
-        return begin_sign_in(next)
+    def sign_in(next: str = "/", prompt: str = ""):
+        # prompt=login asks for credentials again, so signing back in after
+        # signing out never silently reuses the previous person's session.
+        if prompt not in ("", "login"):
+            raise HTTPException(400, "Unsupported sign-in option")
+        return begin_sign_in(next, prompt=prompt)
 
-    def begin_sign_in(destination, *, reuse_session=False):
+    def begin_sign_in(destination, *, reuse_session=False, prompt=""):
         target = safe_destination(destination)
         state, binding, verifier, nonce = [secrets.token_urlsafe(36) for _ in range(4)]
         with catalog.connection(database) as db:
@@ -333,6 +464,8 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
         }
         if reuse_session:
             parameters["prompt"] = "none"
+        elif prompt:
+            parameters["prompt"] = prompt
         url = issuer + "authorize?" + urlencode(parameters)
         response = RedirectResponse(url, 303)
         response.set_cookie(
@@ -373,15 +506,15 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
                 ),
             ).fetchone()
         if not tx:
-            raise HTTPException(400, "Return to the document to start sign-in again")
+            raise HTTPException(400, EXPIRED_SIGN_IN)
         retry = (
-            '<a href="/sign-in?'
+            '<div class="actions"><a class="button primary" href="/sign-in?'
             + html.escape(urlencode({"next": tx["destination"]}))
             + '">Retry sign-in for this document</a>'
-            + '<p><a href="/register?' + html.escape(urlencode({"next": tx["destination"]}))
-            + '">Sign up</a></p><p><a href="/register?'
+            + '<a class="button" href="/register?' + html.escape(urlencode({"next": tx["destination"]}))
+            + '">Sign up</a><a class="button" href="/register?'
             + html.escape(urlencode({"audience": "admin", "next": tx["destination"]}))
-            + '">Request administrator access</a></p>'
+            + '">Request administrator access</a></div>'
         )
 
         def sign_in_problem(title, message, status):
@@ -590,6 +723,23 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
         try:
             result = store_draft(request, key, payload)
         except HTTPException as failure:
+            if failure.status_code == 409:
+                # Never discard an editor's text because someone else
+                # published first. Show it back so it can be reapplied.
+                response = page(
+                    "Document changed",
+                    "<h1>Document changed while you were editing</h1>"
+                    "<p>A newer revision was published, so your draft was not saved. "
+                    "Copy your text, reopen the document, and apply your changes to the current revision.</p>"
+                    '<label>Title <input readonly value="'
+                    + html.escape(payload.title, quote=True)
+                    + '"></label><label>Document text <textarea readonly rows="12">'
+                    + html.escape(payload.body)
+                    + "</textarea></label>",
+                    signed_in=True,
+                )
+                response.status_code = 409
+                return response
             if failure.status_code not in (401, 503):
                 raise
             # Keep submitted work only in this private no-store response. A new
@@ -616,14 +766,24 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
             "Draft saved",
             "<h1>Draft saved</h1><p>Revision "
             + html.escape(result["id"])
-            + " is awaiting review.</p>",
+            + " is awaiting review.</p>"
+            '<div class="actions"><a class="button" href="/">Back to documents</a></div>',
+            signed_in=True,
         )
 
     @app.get("/signed-out")
     def signed_out():
+        # Without the provider handoff the shared Onesa session stays active.
+        shared_session = (
+            ""
+            if auth0_logout_enabled
+            else "<p>Other Onesa apps in this browser may still be signed in.</p>"
+        )
         return page(
             "Signed out",
-            '<h1>Signed out of Internal Documents</h1><p><a href="/sign-in">Sign in again</a></p>',
+            "<h1>Signed out of Internal Documents</h1>"
+            + shared_session
+            + '<div class="actions"><a class="button primary" href="/sign-in?prompt=login">Sign in again</a></div>',
         )
 
     @app.post("/logout")
@@ -652,8 +812,8 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
                 "<h1>Internal Documents</h1>"
                 "<p>Onesa team members with approved access can find company documents, "
                 "read revision history, and download files they have permission to use.</p>"
-                '<p><a href="/sign-in">Sign in</a> · '
-                '<a href="/register">Sign up</a></p>',
+                '<div class="actions"><a class="button primary" href="/sign-in">Sign in</a>'
+                '<a class="button" href="/register">Sign up</a></div>',
             )
         uid = web_identity(request)
         if isinstance(uid, Response):
@@ -681,19 +841,24 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
             and any(role in ("admin", "administrator") for role in request.state.docs_roles)
             else ""
         )
+        if entries:
+            listing = '<ul class="documents">' + entries + "</ul>"
+        elif q:
+            listing = "<p>No matching documents.</p>"
+        else:
+            listing = (
+                "<p>No documents are shared with you yet. "
+                "Ask a document owner to give your Onesa account access.</p>"
+            )
         return page(
             "Internal Documents",
             '<h1>Internal Documents</h1>'
             + administrator_link
-            + '<form method="post" action="/logout"><button>Sign out</button></form>'
-            '<form><label>Search documents <input name="q" value="'
+            + '<form role="search"><label>Search documents <input type="search" name="q" value="'
             + html.escape(q, quote=True)
             + '"></label><button>Search</button></form>'
-            + (
-                "<ul>" + entries + "</ul>"
-                if entries
-                else "<p>No matching documents.</p>"
-            ),
+            + listing,
+            signed_in=True,
         )
 
     @app.get("/docs/{bookmark:path}")
@@ -741,7 +906,7 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
                 '<label>Document text <textarea name="body" rows="12">'
                 + html.escape(rec["body"])
                 + "</textarea></label>"
-                "<button>Save draft</button></form>"
+                '<button class="primary">Save draft</button></form>'
             )
         return page(
             rec["title"],
@@ -763,6 +928,7 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
             + history
             + "</ol></details></article>"
             + editor,
+            signed_in=True,
         )
 
     return app
