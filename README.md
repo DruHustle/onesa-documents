@@ -30,7 +30,9 @@ Signed-out visitors to the internal homepage see how to sign in or register. Int
 
 The sign-in flow uses Authorization Code with S256 PKCE, nonce and one-use browser-bound state. Signed access tokens must match the configured issuer and resource. The Onesa UUID and scoped products/roles are namespaced claims. The canonical grant is `internal-documents`. Previously approved `engineering-documents` identities remain eligible **only for the engineering collection** and still require per-document ACLs. Search, metadata, preview, drafts and attachment downloads apply the same restriction. HR access requires an explicit ACL plus canonical Internal Documents access. Portal and Identity administrators inherit no document grants.
 
-Internal Documents always ends its local session when a user signs out. Enable `DOCS_AUTH0_LOGOUT_ENABLED=true` after the dedicated Docs client allows the exact `DOCS_ORIGIN` plus `/signed-out` as a logout return URL and the reviewed Cloudflare Worker supports the handoff. The browser then continues to Auth0 to end the shared SSO session.
+Internal Documents always ends its local session when a user signs out. Enable `DOCS_AUTH0_LOGOUT_ENABLED=true` after the dedicated Docs client allows the exact `DOCS_ORIGIN` plus `/signed-out` as a logout return URL and the reviewed Cloudflare Worker supports the handoff. The browser then continues to Auth0 to end the shared SSO session. Until then, the signed-out page says other Onesa apps may still be signed in, and its **Sign in again** link asks the provider for credentials (`prompt=login`), so a shared browser never silently resumes the previous person's session.
+
+Browser visitors get an HTML explanation and a next step for errors such as an unknown page, an expired sign-in, an unavailable document or missing product approval. `/api/*`, `/healthz`, `/readyz` and non-browser clients keep JSON error bodies. Responses carry HSTS and `X-Robots-Tag: noindex, nofollow`.
 
 ## Deploy Internal Documents on the Oracle host
 

@@ -1094,6 +1094,115 @@ class Journeys(unittest.TestCase):
             401,
         )
 
+    def test_browser_errors_are_explained_while_api_and_probes_keep_json(self):
+        browser = {"Accept": "text/html,application/xhtml+xml,*/*;q=0.8"}
+        missing = self.client.get("/no-such-page", headers=browser)
+        self.assertEqual(missing.status_code, 404)
+        self.assertTrue(missing.headers["content-type"].startswith("text/html"))
+        self.assertIn("<h1>Page not found</h1>", missing.text)
+        self.assertIn('href="/">Go to Internal Documents</a>', missing.text)
+        self.assertEqual(missing.headers["cache-control"], "private, no-store")
+        # API clients, health probes and non-browser callers are unchanged.
+        self.assertEqual(self.client.get("/no-such-page").json(), {"detail": "Not Found"})
+        api = self.client.get("/api/documents/unknown", headers={**browser, **self.bearer()})
+        self.assertEqual((api.status_code, api.json()), (404, {"detail": "Document unavailable"}))
+        self.database.unlink()
+        probe = self.client.get("/readyz", headers=browser)
+        self.assertEqual((probe.status_code, probe.json()), (503, {"detail": "Document store unavailable"}))
+
+    def test_expired_or_replayed_sign_in_offers_a_fresh_start(self):
+        browser = {"Accept": "text/html"}
+        callback = self.initiate(BOOKMARK)
+        stale = self.start().get(callback, headers=browser)
+        self.assertEqual(stale.status_code, 400)
+        self.assertIn("<h1>Sign-in expired</h1>", stale.text)
+        self.assertIn('href="/sign-in">Sign in again</a>', stale.text)
+        self.assertEqual(self.client.get(callback).status_code, 303)
+        # A signed-in visitor pressing Back needs no second sign-in.
+        replay = self.client.get(callback, headers=browser)
+        self.assertEqual(replay.status_code, 400)
+        self.assertIn("<h1>Sign-in expired</h1>", replay.text)
+        self.assertNotIn("Sign in again", replay.text)
+        self.assertIn('href="/">Go to Internal Documents</a>', replay.text)
+        incomplete = self.client.get("/callback", headers=browser)
+        self.assertEqual(incomplete.status_code, 422)
+        self.assertIn("<h1>Request not accepted</h1>", incomplete.text)
+        self.assertNotIn("query", incomplete.text)
+        unsafe = self.client.get("/sign-in", params={"next": "https://other.test/"}, headers=browser)
+        self.assertEqual(unsafe.status_code, 400)
+        self.assertIn("Invalid document return address.", unsafe.text)
+
+    def test_browser_access_problems_name_the_next_step_without_leaking_documents(self):
+        browser = {"Accept": "text/html"}
+        unavailable = self.client.get(BOOKMARK, headers={**browser, **self.bearer(PORTAL)})
+        self.assertEqual(unavailable.status_code, 404)
+        self.assertIn("<h1>Document unavailable</h1>", unavailable.text)
+        self.assertNotIn("Test pump drawing", unavailable.text)
+        unapproved = self.client.get("/", headers={**browser, **self.bearer(products=[])})
+        self.assertEqual(unapproved.status_code, 403)
+        self.assertIn("Internal Documents access requires approval", unapproved.text)
+        self.assertNotIn("Test pump drawing", unapproved.text)
+        self.client.get(self.initiate(BOOKMARK))
+        session_missing = self.client.get("/docs/engineering/absent", headers=browser)
+        self.assertEqual(session_missing.status_code, 404)
+        self.assertIn("Signed in with a different Onesa account?", session_missing.text)
+        self.assertIn('<form method="post" action="/logout">', session_missing.text)
+
+    def test_security_headers_keep_the_intranet_on_https_and_out_of_search(self):
+        for path in ("/", "/signed-out", "/no-such-page", "/api/documents"):
+            with self.subTest(path=path):
+                response = self.client.get(path)
+                self.assertEqual(
+                    response.headers["strict-transport-security"],
+                    "max-age=31536000; includeSubDomains",
+                )
+                self.assertEqual(response.headers["x-robots-tag"], "noindex, nofollow")
+
+    def test_signing_in_again_after_sign_out_asks_for_credentials(self):
+        signed_out = self.client.get("/signed-out")
+        self.assertIn('href="/sign-in?prompt=login">Sign in again</a>', signed_out.text)
+        self.assertIn("Other Onesa apps in this browser may still be signed in.", signed_out.text)
+        again = self.client.get("/sign-in", params={"prompt": "login"})
+        self.assertEqual(again.status_code, 303)
+        self.assertEqual(parse_qs(urlsplit(again.headers["location"]).query)["prompt"], ["login"])
+        self.assertNotIn("prompt", parse_qs(urlsplit(self.client.get("/sign-in").headers["location"]).query))
+        for unsupported in ("none", "consent", "select_account"):
+            with self.subTest(prompt=unsupported):
+                self.assertEqual(self.client.get("/sign-in", params={"prompt": unsupported}).status_code, 400)
+        self.cfg["DOCS_AUTH0_LOGOUT_ENABLED"] = "true"
+        self.assertNotIn("may still be signed in", self.start().get("/signed-out").text)
+
+    def test_form_draft_conflict_returns_the_editors_text(self):
+        with catalog.connection(self.database) as db:
+            db.execute(
+                "INSERT INTO revisions VALUES(?,?,?,?,?,?,?,?)",
+                ("old-42", "03", EDITOR, "2026-11-20T00:00:00Z", "Newer", "Published meanwhile", "", 1),
+            )
+            db.execute("UPDATE documents SET current='03' WHERE id='old-42'")
+        response = self.client.post(
+            "/edit/old-42",
+            data={"base_revision": "02", "title": "Mine <v2>", "body": "Careful edits & notes"},
+            headers={**self.bearer(EDITOR), "Origin": WEB},
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("Document changed while you were editing", response.text)
+        self.assertIn("Mine &lt;v2&gt;", response.text)
+        self.assertIn("Careful edits &amp; notes", response.text)
+        with catalog.connection(self.database) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM revisions WHERE approved=0").fetchone()[0], 0)
+
+    def test_home_distinguishes_no_shared_documents_from_no_search_matches(self):
+        empty = self.client.get("/", headers=self.bearer(PORTAL))
+        self.assertIn("No documents are shared with you yet.", empty.text)
+        self.assertIn('<form method="post" action="/logout">', empty.text)
+        nothing = self.client.get("/", params={"q": "absent"}, headers=self.bearer())
+        self.assertIn("No matching documents.", nothing.text)
+        listed = self.client.get("/", headers=self.bearer())
+        self.assertIn('href="/docs/architecture/ONESA_DESIGN_SYSTEM">Test pump drawing</a>', listed.text)
+        document = self.client.get(BOOKMARK, headers=self.bearer())
+        self.assertIn('<form method="post" action="/logout">', document.text)
+        self.assertIn("<title>Test pump drawing · Internal Documents</title>", document.text)
+
 
 if __name__ == "__main__":
     unittest.main()
