@@ -492,6 +492,14 @@ class Journeys(unittest.TestCase):
             ).status_code,
             403,
         )
+        # Docs shares Onesa's internal API audience with Portal. A Portal
+        # token on that audience must never open Internal Documents.
+        self.assertEqual(
+            self.client.get(
+                "/api/documents", headers=self.bearer(products=["portal"])
+            ).status_code,
+            403,
+        )
         self.assertEqual(
             self.client.get(
                 "/api/documents", headers=self.bearer(aud="farmer-api")

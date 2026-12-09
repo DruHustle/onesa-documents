@@ -20,7 +20,7 @@ Install `python -m pip install -r requirements.txt` with Python 3.12 and run `py
 | Configuration | Staging / production settings |
 | --- | --- |
 | DOCS_ISSUER | Exact HTTPS Auth0 custom domain. Production issuer is `https://auth.onesa.eu/`. |
-| DOCS_AUDIENCE | Dedicated resource identifier `https://api.docs.onesa.eu`. This identifier does not act as a content origin. |
+| DOCS_AUDIENCE | Onesa's shared internal API audience `https://api.portal.onesa.eu`, which Docs shares with Portal on the Auth0 Free plan. Onesa Identity selects Internal Documents from the exact Docs callback, and Docs accepts a token only when its products claim names Internal Documents, so a Portal token never opens Docs. This identifier does not act as a content origin. |
 | DOCS_CLIENT_ID, DOCS_CLIENT_SECRET | Confidential web client registered for the internal product and its exact environment-specific callback. Set the secret directly or supply its file path in `DOCS_CLIENT_SECRET_FILE`. |
 | DOCS_ORIGIN | Production is `https://docs.internal.onesa.eu`. Use a protected separate hostname for staging. |
 | DOCS_ENVIRONMENT | The Docker image defaults to `production` and enforces the two canonical production origins. Explicitly override to `staging` only on isolated nonproduction deployments with their own OIDC client, hostname, and private data. |
