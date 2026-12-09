@@ -801,7 +801,9 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
                 "client_id": client, "post_logout_redirect_uri": origin + "/signed-out",
             }), 303)
         else:
-            result = signed_out()
+            # Post/redirect/get: the browser shows /signed-out, and reloading
+            # it never asks to resubmit the sign-out form.
+            result = RedirectResponse("/signed-out", 303)
         result.delete_cookie(SESSION, secure=True, httponly=True, samesite="lax")
         return result
 
