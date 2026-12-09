@@ -444,10 +444,11 @@ class Journeys(unittest.TestCase):
             self.client.get("/api/attachments/drawing42").content, self.attachment
         )
         self.assertIn('<form method="post" action="/logout">', self.client.get("/").text)
-        self.assertEqual(
-            self.client.post("/logout", headers={"origin": WEB}).status_code, 200
-        )
+        logout = self.client.post("/logout", headers={"origin": WEB})
+        self.assertEqual((logout.status_code, logout.headers["location"]), (303, "/signed-out"))
+        self.assertIn("Max-Age=0", logout.headers["set-cookie"])
         self.assertEqual(self.client.get("/api/documents").status_code, 401)
+        self.assertIn("Signed out of Internal Documents", self.client.get("/signed-out").text)
 
     def test_auth0_logout_removes_the_local_session_before_the_provider_handoff(self):
         self.cfg["DOCS_AUTH0_LOGOUT_ENABLED"] = "true"
@@ -465,7 +466,9 @@ class Journeys(unittest.TestCase):
         self.assertEqual(parse_qs(destination.query), {"client_id": ["docs-web"], "post_logout_redirect_uri": [WEB + "/signed-out"]})
         self.assertIn("Signed out of Internal Documents", self.client.get("/signed-out").text)
         self.assertEqual(self.client.get("/api/documents", headers={"Cookie": cookie}).status_code, 401)
-        self.assertEqual(self.client.post("/logout", headers={"Origin": WEB, "Cookie": cookie}).status_code, 200)
+        # A stale cookie has no provider session to end; stay on Docs.
+        stale = self.client.post("/logout", headers={"Origin": WEB, "Cookie": cookie})
+        self.assertEqual((stale.status_code, stale.headers["location"]), (303, "/signed-out"))
 
     def test_acl_consistent_on_all_surfaces(self):
         for uid in [PORTAL, ADMIN]:
