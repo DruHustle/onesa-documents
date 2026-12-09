@@ -173,7 +173,7 @@ class Journeys(unittest.TestCase):
         with patch("internal_documents.app.catalog.connection", side_effect=AssertionError):
             guest = self.client.get("/")
         self.assertEqual(guest.status_code, 200)
-        self.assertEqual(guest.headers["cache-control"], "private, no-store")
+        self.assertEqual(guest.headers["cache-control"], "private, no-store, no-transform")
         self.assertNotIn("set-cookie", guest.headers)
         self.assertIn("Onesa team members", guest.text)
         self.assertIn('href="/sign-in">Sign in</a>', guest.text)
@@ -1101,7 +1101,7 @@ class Journeys(unittest.TestCase):
         self.assertTrue(missing.headers["content-type"].startswith("text/html"))
         self.assertIn("<h1>Page not found</h1>", missing.text)
         self.assertIn('href="/">Go to Internal Documents</a>', missing.text)
-        self.assertEqual(missing.headers["cache-control"], "private, no-store")
+        self.assertEqual(missing.headers["cache-control"], "private, no-store, no-transform")
         # API clients, health probes and non-browser callers are unchanged.
         self.assertEqual(self.client.get("/no-such-page").json(), {"detail": "Not Found"})
         api = self.client.get("/api/documents/unknown", headers={**browser, **self.bearer()})

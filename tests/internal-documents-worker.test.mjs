@@ -10,7 +10,7 @@ test("alternate origins and plaintext never reach the private service", async ()
   for (const url of ["https://preview.workers.dev/", "https://docs.onesa.eu/", "http://docs.internal.onesa.eu/"]) {
     const result = await worker.fetch(new Request(url), { DOCUMENTS_SERVICE: service });
     assert.equal(result.status, 404);
-    assert.equal(result.headers.get("Cache-Control"), "private, no-store");
+    assert.equal(result.headers.get("Cache-Control"), "private, no-store, no-transform");
   }
   assert.equal(calls, 0);
 });
@@ -60,7 +60,7 @@ test("returns identity redirects to the browser and upgrades same-host origin re
     });
     assert.equal(response.status, 303);
     assert.equal(response.headers.get("location"), expected);
-    assert.equal(response.headers.get("cache-control"), "private, no-store");
+    assert.equal(response.headers.get("cache-control"), "private, no-store, no-transform");
   }
 });
 
@@ -115,7 +115,7 @@ test("denials and binary attachment bodies retain status, headers and bytes", as
     });
     assert.equal(response.status, status);
     assert.equal(response.headers.get("content-type"), "application/octet-stream");
-    assert.equal(response.headers.get("cache-control"), "private, no-store");
+    assert.equal(response.headers.get("cache-control"), "private, no-store, no-transform");
     assert.deepEqual(new Uint8Array(await response.arrayBuffer()), bytes);
   }
 });
@@ -153,7 +153,7 @@ test("missing, unavailable, failed or unexpectedly redirecting service fails clo
   ]) {
     const response = await worker.fetch(request, env);
     assert.equal(response.status, 503);
-    assert.equal(response.headers.get("cache-control"), "private, no-store");
+    assert.equal(response.headers.get("cache-control"), "private, no-store, no-transform");
     assert.equal(await response.text(), "Internal Documents is unavailable.\n");
   }
 });

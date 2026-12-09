@@ -284,7 +284,8 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
         response = await call_next(request)
         response.headers.update(
             {
-                "Cache-Control": "private, no-store",
+                # no-transform keeps edge features from rewriting private pages.
+                "Cache-Control": "private, no-store, no-transform",
                 "X-Content-Type-Options": "nosniff",
                 "Referrer-Policy": "same-origin",
                 "Content-Security-Policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",

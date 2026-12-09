@@ -1,5 +1,7 @@
 const origin = "https://docs.internal.onesa.eu";
-const cachePolicy = "private, no-store";
+// no-transform also stops Cloudflare from rewriting intranet HTML, such as
+// injecting the Web Analytics beacon that the service's CSP would block.
+const cachePolicy = "private, no-store, no-transform";
 
 function unavailable() {
   return new Response("Internal Documents is unavailable.\n", {
