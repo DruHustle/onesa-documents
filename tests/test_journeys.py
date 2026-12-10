@@ -990,9 +990,10 @@ class Journeys(unittest.TestCase):
         self.assertNotIn("Portal Admin", guest.text)
         self.assertIn('<a href="/help">Help</a>', guest.text)
         self.assertIn(
-            '<a class="brand" href="/"><span class="wordmark">onesa</span> <span class="product">Documents</span></a>',
+            '<a class="brand" href="/" aria-label="Onesa Documents"><img src="/brand/onesa-docs.svg" alt=""',
             guest.text,
         )
+        self.assertIn('<span class="wordmark" aria-hidden="true">onesa <small>documents</small></span>', guest.text)
         self.assertNotIn(BOOKMARK, guest.text)
 
     def test_import_rejects_missing_collection_without_legacy_attestation(self):

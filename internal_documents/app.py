@@ -45,20 +45,24 @@ RECOVERED_LIMIT = 3
 STYLE = (
     # Onesa Design System 1.0 tokens with the Docs accent.
     ":root{color-scheme:light dark;--bg:#f5f7fa;--fg:#10263e;--muted:#56677b;--card:#fff;"
-    "--line:#dae1e9;--field:#6e7d90;--accent:#1d4ed8;--on-accent:#fff;--ok:#1f7a3f;--warn:#a15c00;--code:#eef2f7}"
+    "--line:#dae1e9;--field:#6e7d90;--accent:#1d4ed8;--on-accent:#fff;--ok:#1f7a3f;--warn:#a15c00;--code:#eef2f7;--brand-ink:#10263e;--brand-tint:#4a66c4}"
     "@media (prefers-color-scheme:dark){:root{--bg:#0b1523;--fg:#e5edf6;--muted:#b4c4d6;"
     "--card:#14243a;--line:#2a3f5a;--field:#7592ac;--accent:#9bc8ff;--on-accent:#0b1523;--ok:#6fd08f;--warn:#f0b45a;"
-    "--code:#0f1d30}}"
+    "--code:#0f1d30;--brand-ink:#f3f7fb;--brand-tint:#a9cbff}}"
     "*{box-sizing:border-box}"
     "body{margin:0;background:var(--bg);color:var(--fg);font:1rem/1.6 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif}"
     "header{background:var(--card);border-bottom:1px solid var(--line)}"
     "header nav{max-width:72rem;margin:0 auto;padding:.6rem 1.25rem;display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1.25rem}"
     "header form{margin:0}.tools{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1.25rem}"
-    # The general Onesa wordmark with the product name boxed beside it.
-    ".brand{display:flex;align-items:center;gap:9px;color:var(--fg);text-decoration:none;margin-right:auto}"
-    ".brand .wordmark{font:700 1.8rem/1 Arial,Helvetica,sans-serif;letter-spacing:-.07em}"
-    ".brand .product{font:700 .58rem/1 Arial,Helvetica,sans-serif;letter-spacing:.12em;text-transform:uppercase;"
-    "border:1px solid currentColor;padding:.3em .4em .25em .52em}"
+    # Onesa product lockup: mark + "onesa" + small product name on one baseline.
+    # The wordmark grows with text zoom but never past the narrowest phones.
+    ".brand{--brand-size:min(1.75rem,10vw);display:inline-flex;align-items:center;gap:calc(var(--brand-size)*.3);"
+    "color:var(--fg);text-decoration:none;margin-right:auto;white-space:nowrap}"
+    ".brand img{width:calc(var(--brand-size)*.82);height:auto;flex:none}"
+    ".brand .wordmark{font:800 var(--brand-size)/1 system-ui,-apple-system,'Segoe UI',Roboto,Arial,sans-serif;"
+    "letter-spacing:-.03em;color:var(--brand-ink)}"
+    ".brand .wordmark small{display:inline;font-size:.43em;font-weight:400;letter-spacing:0;"
+    "color:var(--brand-tint)}"
     "main{max-width:72rem;margin:2rem auto 3rem;padding:0 1.25rem}"
     "h1{line-height:1.2;margin:.25rem 0 1rem;font-size:2rem}"
     "h2{line-height:1.3;font-size:1.375rem;margin:2rem 0 .75rem}h3{font-size:1.125rem;margin:1.5rem 0 .5rem}"
@@ -130,6 +134,16 @@ STYLE = (
     ".source{margin:0}.source figcaption{color:var(--muted);font-size:.9375rem;margin-bottom:.5rem}"
     ".source pre{margin:0;padding:1rem}"
     ".about{margin-top:2rem}"
+)
+
+
+# The Onesa product lockup, used wherever Internal Documents shows its brand.
+# One accessible name; the parts are hidden so it isn't read twice. The space
+# keeps the visible words matching that name (WCAG 2.5.3, label in name).
+LOCKUP = (
+    '<a class="brand" href="/" aria-label="Onesa Documents">'
+    '<img src="/brand/onesa-docs.svg" alt="" width="23" height="23">'
+    '<span class="wordmark" aria-hidden="true">onesa <small>documents</small></span></a>'
 )
 
 
@@ -292,8 +306,7 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
             + html.escape(heading)
             + "</title><style>" + STYLE + "</style>"
             '<a class="skip" href="#main">Skip to content</a>'
-            '<header><nav aria-label="Onesa Intranet"><a class="brand" href="/">'
-            '<span class="wordmark">onesa</span> <span class="product">Documents</span></a>'
+            '<header><nav aria-label="Onesa Intranet">' + LOCKUP
             + tools
             + '</nav></header><main id="main">'
             + body
