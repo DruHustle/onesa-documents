@@ -1332,6 +1332,15 @@ class Journeys(unittest.TestCase):
         self.assertIn("Published meanwhile", review.text)
         document = self.client.get(BOOKMARK).text
         self.assertIn("Review your unsaved changes", document)
+        # The text waits longer than a session lasts: coming back renews sign-in.
+        self.lapse_session()
+        later = self.client.get("/drafts/recovered")
+        self.assertEqual(
+            (later.status_code, later.headers["location"]), (303, "/sign-in?next=%2Fdrafts%2Frecovered")
+        )
+        renewed = self.finish_sign_in(self.client.get(later.headers["location"]), EDITOR)
+        self.assertEqual(renewed.headers["location"], "/drafts/recovered")
+        self.assertIn("Edits based on 02</textarea>", self.client.get("/drafts/recovered").text)
         # Other people never see it.
         self.assertEqual(self.client.get("/drafts/recovered", headers=self.bearer(MEMBER)).status_code, 303)
         saved = self.save_form("Mine", "Edits based on 02", base="03")

@@ -165,6 +165,11 @@ def person(author, uid):
     return "you" if author == uid else "Onesa user " + author[:8]
 
 
+# Pages outside /docs/ that sign-in may return to. The recovery page keeps an
+# editor's unsaved text for an hour, far longer than a 5-minute session.
+RETURN_PAGES = ("/", "/drafts/recovered")
+
+
 def safe_destination(value):
     try:
         u = urlsplit(value)
@@ -177,7 +182,7 @@ def safe_destination(value):
         or not value.startswith("/")
         or any(c in value for c in ("\\", "\r", "\n", "#"))
         or "%" in u.path
-        or (u.path != "/" and not u.path.startswith("/docs/"))
+        or (u.path not in RETURN_PAGES and not u.path.startswith("/docs/"))
         or len(value) > 4096
     ):
         raise HTTPException(400, "Invalid document return address")
