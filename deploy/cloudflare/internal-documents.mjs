@@ -3,11 +3,49 @@ const origin = "https://docs.internal.onesa.eu";
 // injecting the Web Analytics beacon that the service's CSP would block.
 const cachePolicy = "private, no-store, no-transform";
 
-function unavailable() {
-  return new Response("Internal Documents is unavailable.\n", {
+const escape = value => value.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+
+// Browsers get a readable page with a next step; API clients keep plain text.
+function unavailable(request) {
+  const headers = { "Cache-Control": cachePolicy, "Retry-After": "60", "X-Robots-Tag": "noindex, nofollow" };
+  if (!request || !(request.headers.get("Accept") || "").toLowerCase().includes("text/html") ||
+      new URL(request.url).pathname.startsWith("/api/")) {
+    return new Response("Internal Documents is unavailable.\n", {
+      status: 503, headers: { ...headers, "Content-Type": "text/plain; charset=utf-8" },
+    });
+  }
+  const url = new URL(request.url);
+  const saving = request.method !== "GET" && request.method !== "HEAD";
+  const retry = saving ? "/" : url.pathname + url.search;
+  const body = '<!doctype html><html lang="en"><meta charset="utf-8">' +
+    '<meta name="viewport" content="width=device-width,initial-scale=1">' +
+    "<title>Internal Documents is temporarily unavailable</title><style>" +
+    "body{margin:0;font:1rem/1.6 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;background:#f5f7fa;color:#14191f}" +
+    "main{max-width:40rem;margin:3rem auto;padding:0 1.25rem}a{color:#1d5bd6}" +
+    "a:focus-visible{outline:3px solid currentColor;outline-offset:2px}" +
+    "@media (prefers-color-scheme:dark){body{background:#0e1217;color:#e7ebf0}a{color:#82acff}}" +
+    "</style><main><h1>Internal Documents is temporarily unavailable</h1>" +
+    "<p>The document service didn't respond. Try again in a few minutes.</p>" +
+    (saving ? "<p>If you were saving a draft, it wasn't saved. Use your browser's Back button to return " +
+      "to your text, copy it somewhere safe, and save again once the service is back.</p>" : "") +
+    '<p><a href="' + escape(retry) + '">Try again</a></p></main></html>';
+  return new Response(body, {
     status: 503,
-    headers: { "Cache-Control": cachePolicy, "Content-Type": "text/plain; charset=utf-8" },
+    headers: {
+      ...headers,
+      "Content-Type": "text/html; charset=utf-8",
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      "X-Content-Type-Options": "nosniff",
+    },
   });
+}
+
+// The service's own 503 pages explain the problem and can hold an editor's
+// unsaved text. Every other 5xx (crashes, connector errors) stays opaque.
+function servicePage(upstream) {
+  return upstream.status === 503 &&
+    (upstream.headers.get("Content-Type") || "").startsWith("text/html") &&
+    (upstream.headers.get("Content-Security-Policy") || "").startsWith("default-src 'none';");
 }
 
 export default {
@@ -16,7 +54,7 @@ export default {
     if (url.origin !== origin) {
       return new Response(null, { status: 404, headers: { "Cache-Control": cachePolicy } });
     }
-    if (!env.DOCUMENTS_SERVICE) return unavailable();
+    if (!env.DOCUMENTS_SERVICE) return unavailable(request);
 
     const headers = new Headers();
     for (const name of ["Accept", "Accept-Language", "Authorization", "Content-Type", "Origin", "Range"]) {
@@ -34,7 +72,7 @@ export default {
       const upstream = await env.DOCUMENTS_SERVICE.fetch(url.href, {
         method: request.method, headers, body: request.body, duplex: "half", redirect: "manual",
       });
-      if (upstream.status >= 500) return unavailable();
+      if (upstream.status >= 500 && !servicePage(upstream)) return unavailable(request);
       // Copy the response's header list as-is, including each separate Set-Cookie.
       const response = new Response(upstream.body, upstream);
       response.headers.set("Cache-Control", cachePolicy);
@@ -59,13 +97,13 @@ export default {
           ["user", "admin"].includes(destination.searchParams.get("audience"));
         if (destination.username || destination.password ||
             (destination.origin !== origin && !login && !registration)) {
-          return unavailable();
+          return unavailable(request);
         }
         response.headers.set("Location", destination.href);
       }
       return response;
     } catch {
-      return unavailable();
+      return unavailable(request);
     }
   },
 };

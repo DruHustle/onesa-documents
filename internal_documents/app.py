@@ -6,6 +6,7 @@ import os
 import secrets
 import sqlite3
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 from uuid import uuid4
@@ -30,11 +31,22 @@ STATE = "__Host-docs-challenge"
 REGISTRATION = "__Host-docs-registration"
 EXPIRED_SIGN_IN = "Return to the document to start sign-in again"
 SIGN_OUT = '<form method="post" action="/logout"><button>Sign out</button></form>'
+# A Docs session lasts as long as its access token (300 s in production).
+# The browser keeps the session handle for a working day so that a lapsed
+# session renews silently instead of looking signed out, and so an editor's
+# unsaved text can be kept for that same person while they sign in again.
+RENEWAL_GRACE = 8 * 3600
+# Unsaved text waits this long for the sign-in that will save it...
+PENDING_SECONDS = 600
+# ...and this long for its author to review it if saving still failed.
+RECOVERED_SECONDS = 3600
+# At most this many unsaved texts are kept per person.
+RECOVERED_LIMIT = 3
 STYLE = (
     ":root{color-scheme:light dark;--bg:#f5f7fa;--fg:#14191f;--muted:#5a6472;--card:#fff;"
-    "--line:#d9dee5;--accent:#1d5bd6;--on-accent:#fff}"
+    "--line:#d9dee5;--field:#6e7d90;--accent:#1d5bd6;--on-accent:#fff;--ok:#1f7a3f;--warn:#a15c00}"
     "@media (prefers-color-scheme:dark){:root{--bg:#0e1217;--fg:#e7ebf0;--muted:#a3acb9;"
-    "--card:#161b22;--line:#2b323c;--accent:#82acff;--on-accent:#0a1324}}"
+    "--card:#161b22;--line:#2b323c;--field:#7592ac;--accent:#82acff;--on-accent:#0a1324;--ok:#6fd08f;--warn:#f0b45a}}"
     "*{box-sizing:border-box}"
     "body{margin:0;background:var(--bg);color:var(--fg);font:1rem/1.6 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif}"
     "header{background:var(--card);border-bottom:1px solid var(--line)}"
@@ -50,8 +62,21 @@ STYLE = (
     "border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer;text-decoration:none}"
     ".primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}"
     ".actions{display:flex;flex-wrap:wrap;gap:.75rem;margin:1.5rem 0}"
-    "input,textarea{font:inherit;width:100%;margin-top:.25rem;padding:.5rem .75rem;border:1px solid var(--line);"
+    # Form fields need a 3:1 boundary (WCAG 1.4.11), unlike decorative lines.
+    "input,textarea{font:inherit;width:100%;margin-top:.25rem;padding:.5rem .75rem;border:1px solid var(--field);"
     "border-radius:.5rem;background:var(--card);color:var(--fg)}"
+    "textarea{min-height:12rem;resize:vertical}"
+    ".skip{position:absolute;left:-999px;top:.5rem;z-index:1;background:var(--card);padding:.5rem 1rem}"
+    ".skip:focus{left:1rem}"
+    ".notice{border:1px solid var(--line);border-left:4px solid var(--accent);background:var(--card);"
+    "border-radius:.5rem;padding:.75rem 1rem;margin:1rem 0}"
+    ".notice.success{border-left-color:var(--ok)}.notice.warning{border-left-color:var(--warn)}"
+    ".notice p{margin:.25rem 0}"
+    ".meta{color:var(--muted);font-size:.9375rem;margin:.25rem 0}"
+    ".hint{color:var(--muted);font-size:.9375rem}"
+    ".files{list-style:none;padding:0}.files li{margin:.5rem 0}"
+    ".files small{display:inline;margin-left:.5rem}"
+    ".editor{margin-top:2.5rem;padding-top:1.5rem;border-top:1px solid var(--line)}"
     "label{display:block;margin:.75rem 0}"
     "form[role=search]{display:flex;flex-wrap:wrap;align-items:end;gap:.75rem;margin:1rem 0 1.5rem}"
     "form[role=search] label{flex:1 1 16rem;margin:0}"
@@ -65,6 +90,79 @@ STYLE = (
 
 def hash_value(value):
     return hashlib.sha256(value.encode()).hexdigest()
+
+
+def berlin(moment):
+    """Onesa's office time (CET/CEST) without relying on an OS time-zone database."""
+
+    def last_sunday(month):
+        day = datetime(moment.year, month, 31, 1, tzinfo=timezone.utc)
+        return day - timedelta(days=(day.weekday() + 1) % 7)
+
+    if last_sunday(3) <= moment < last_sunday(10):
+        return moment + timedelta(hours=2), "CEST"
+    return moment + timedelta(hours=1), "CET"
+
+
+def parse_time(value):
+    try:
+        moment = datetime.fromisoformat(value.strip())
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+def when(value, *, with_time=False):
+    """A date staff can read at a glance, e.g. 18 Nov 2026, 15:40 CET."""
+    moment = parse_time(value)
+    if moment is None:
+        return value if isinstance(value, str) else ""
+    if len(value.strip()) <= 10:
+        return f"{moment.day} {moment:%b %Y}"
+    local, zone = berlin(moment.astimezone(timezone.utc))
+    text = f"{local.day} {local:%b %Y}"
+    return text + f", {local:%H:%M} {zone}" if with_time else text
+
+
+def file_size(size):
+    if not isinstance(size, int):
+        return ""
+    if size < 1024:
+        return f"{size} bytes"
+    value = float(size)
+    for unit in ("KB", "MB", "GB"):
+        value /= 1024
+        if value < 1024 or unit == "GB":
+            return (f"{value:.1f}" if value < 10 else f"{value:.0f}") + " " + unit
+    return ""
+
+
+def file_type(name):
+    stem, dot, extension = name.rpartition(".")
+    return extension.upper() if dot and stem and 0 < len(extension) <= 5 else "File"
+
+
+COLLECTION_NAMES = {"hr": "HR", "it": "IT"}
+
+
+def collection_name(slug):
+    return COLLECTION_NAMES.get(slug, slug.replace("-", " ").capitalize())
+
+
+def shelf(record):
+    """Collection, product and discipline in plain words."""
+    discipline = record["discipline"]
+    return " · ".join(
+        part for part in (
+            collection_name(record["collection"]),
+            record["product"],
+            discipline[:1].upper() + discipline[1:],
+        ) if part
+    )
+
+
+def person(author, uid):
+    return "you" if author == uid else "Onesa user " + author[:8]
 
 
 def safe_destination(value):
@@ -140,11 +238,12 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
             '<link rel="icon" href="/brand/onesa-docs.svg"><title>'
             + html.escape(heading)
             + "</title><style>" + STYLE + "</style>"
+            '<a class="skip" href="#main">Skip to content</a>'
             '<header><nav aria-label="Onesa Intranet"><a class="brand" href="/">'
             '<img src="/brand/onesa-docs.svg" alt="" width="28" height="28">Internal Documents</a>'
             + intranet
             + (SIGN_OUT if signed_in else "")
-            + "</nav></header><main>"
+            + '</nav></header><main id="main">'
             + body
             + "</main></html>"
         )
@@ -272,12 +371,25 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
             destination TEXT NOT NULL,expires INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS registration_returns(
                 binding TEXT PRIMARY KEY,destination TEXT NOT NULL,expires INTEGER NOT NULL);
-            CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,access_token TEXT NOT NULL,expires INTEGER NOT NULL);""")
+            CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,access_token TEXT NOT NULL,expires INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS pending_drafts(
+                id TEXT PRIMARY KEY,challenge TEXT UNIQUE,principal TEXT NOT NULL,document TEXT NOT NULL,
+                base_revision TEXT NOT NULL,title TEXT NOT NULL,body TEXT NOT NULL,reason TEXT NOT NULL,
+                created INTEGER NOT NULL,expires INTEGER NOT NULL);""")
         try:
             catalog.verify_schema(db)
         except sqlite3.DatabaseError as exc:
             raise RuntimeError("Private Documents schema invalid; restore the private volume") from exc
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    # form-action also governs where a form's redirects may go. Signing out
+    # continues to the provider, and saving after a lapsed session continues
+    # through Onesa sign-in, so both Identity hosts must be allowed targets.
+    form_targets = " ".join(dict.fromkeys(("'self'", issuer.rstrip("/"), account_origin)))
+    policy = (
+        "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; form-action "
+        + form_targets
+        + "; base-uri 'none'; frame-ancestors 'none'"
+    )
 
     @app.middleware("http")
     async def private_responses(request, call_next):
@@ -288,7 +400,7 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
                 "Cache-Control": "private, no-store, no-transform",
                 "X-Content-Type-Options": "nosniff",
                 "Referrer-Policy": "same-origin",
-                "Content-Security-Policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+                "Content-Security-Policy": policy,
                 # The service is only reachable through its HTTPS origin.
                 "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
                 # Even the signed-out overview is an intranet page.
@@ -338,11 +450,7 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
             raise HTTPException(401, "Sign in to Internal Documents")
         try:
             claims = keys.verify(token, audience)
-            request.state.engineering_only = (
-                PRODUCT not in claims.get(PRODUCTS, [])
-                if isinstance(claims.get(PRODUCTS), list)
-                else True
-            )
+            request.state.engineering_only = engineering_only(claims)
             request.state.docs_roles = claims.get("https://onesa.eu/claims/roles", [])
             return account(claims)
         except jwt.PyJWTError:
@@ -351,6 +459,32 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
             raise HTTPException(403, "Product access required")
         except KeysUnavailable:
             raise HTTPException(503, "Signing keys temporarily unavailable")
+
+    def engineering_only(claims):
+        products = claims.get(PRODUCTS)
+        return PRODUCT not in products if isinstance(products, list) else True
+
+    def lapsed_identity(request):
+        """Who held this browser's recently lapsed session, if anyone.
+
+        Identifies the author of unsaved text only. It never authorizes a read
+        or a write: saving still waits for a fresh sign-in by the same person.
+        """
+        handle = request.cookies.get(SESSION)
+        if not handle:
+            return None
+        with catalog.connection(database) as db:
+            row = db.execute(
+                "SELECT access_token FROM sessions WHERE id=? AND expires>?",
+                (hash_value(handle), clock() - RENEWAL_GRACE),
+            ).fetchone()
+        if not row:
+            return None
+        try:
+            claims = keys.verify(row[0], audience, allow_expired=True)
+            return account(claims), claims
+        except (jwt.PyJWTError, PermissionError, KeysUnavailable):
+            return None
 
     def web_identity(request):
         try:
@@ -430,12 +564,14 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
             raise HTTPException(400, "Unsupported sign-in option")
         return begin_sign_in(next, prompt=prompt)
 
-    def begin_sign_in(destination, *, reuse_session=False, prompt=""):
+    def begin_sign_in(destination, *, reuse_session=False, prompt="", pending=None):
         target = safe_destination(destination)
         state, binding, verifier, nonce = [secrets.token_urlsafe(36) for _ in range(4)]
         with catalog.connection(database) as db:
             db.execute("DELETE FROM challenges WHERE expires<=?", (clock(),))
-            db.execute("DELETE FROM sessions WHERE expires<=?", (clock(),))
+            # Keep lapsed sessions for the renewal grace period only.
+            db.execute("DELETE FROM sessions WHERE expires<=?", (clock() - RENEWAL_GRACE,))
+            db.execute("DELETE FROM pending_drafts WHERE expires<=?", (clock(),))
             db.execute(
                 "INSERT INTO challenges VALUES(?,?,?,?,?,?)",
                 (
@@ -447,6 +583,22 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
                     clock() + 600,
                 ),
             )
+            if pending:
+                # Bound storage: keep only this person's newest unsaved texts.
+                db.execute(
+                    """DELETE FROM pending_drafts WHERE principal=? AND id NOT IN (
+                       SELECT id FROM pending_drafts WHERE principal=?
+                       ORDER BY created DESC LIMIT ?)""",
+                    (pending["principal"], pending["principal"], RECOVERED_LIMIT - 1),
+                )
+                db.execute(
+                    "INSERT INTO pending_drafts VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        str(uuid4()), hash_value(state), pending["principal"], pending["document"],
+                        pending["base_revision"], pending["title"], pending["body"], "sign-in",
+                        clock(), clock() + PENDING_SECONDS,
+                    ),
+                )
         challenge = (
             base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
             .rstrip(b"=")
@@ -573,7 +725,7 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
                 and profile.get("azp") != client
             ):
                 raise jwt.InvalidTokenError("OIDC authorized party missing")
-            account(access)
+            uid = account(access)
         except PermissionError:
             return approval_required()
         except (KeyError, ValueError, httpx.HTTPError, jwt.PyJWTError, KeysUnavailable):
@@ -584,17 +736,54 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
                 "INSERT INTO sessions VALUES(?,?,?)",
                 (hash_value(session), tokens["access_token"], access["exp"]),
             )
-        result = RedirectResponse(tx["destination"], 303)
+            pending = db.execute(
+                "SELECT * FROM pending_drafts WHERE challenge=? AND expires>?",
+                (hash_value(state), clock()),
+            ).fetchone()
+        destination = tx["destination"]
+        if pending:
+            destination = finish_pending_draft(pending, uid, access) or destination
+        result = RedirectResponse(destination, 303)
         result.delete_cookie(STATE, secure=True, httponly=True, samesite="lax")
+        # The server enforces the token's own expiry. The browser keeps the
+        # handle longer so a lapsed session renews instead of looking signed out.
         result.set_cookie(
             SESSION,
             session,
             secure=True,
             httponly=True,
             samesite="lax",
-            max_age=max(0, int(access["exp"] - clock())),
+            max_age=RENEWAL_GRACE,
         )
         return result
+
+    def finish_pending_draft(pending, uid, access):
+        """Save the text an editor submitted just before their session lapsed.
+
+        Returns where to send them, or None to continue to the sign-in target.
+        """
+        with catalog.connection(database) as db:
+            if pending["principal"] != uid:
+                # Someone else signed in on this browser: never show them the text.
+                db.execute("DELETE FROM pending_drafts WHERE id=?", (pending["id"],))
+                return None
+        payload = Draft(
+            base_revision=pending["base_revision"], title=pending["title"], body=pending["body"],
+        )
+        try:
+            _, rec = save_draft(
+                uid, access.get("https://onesa.eu/claims/roles", []), engineering_only(access),
+                pending["document"], payload,
+            )
+        except HTTPException as failure:
+            reason = {409: "conflict", 403: "forbidden"}.get(failure.status_code, "unavailable")
+            with catalog.connection(database) as db:
+                db.execute(
+                    "UPDATE pending_drafts SET challenge=NULL,reason=?,expires=? WHERE id=?",
+                    (reason, clock() + RECOVERED_SECONDS, pending["id"]),
+                )
+            return "/drafts/recovered"
+        return rec["bookmark"] + "?draft=saved"
 
     def bounded_search_query(query):
         if len(query) > 256:
@@ -642,25 +831,20 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
             },
         )
 
-    def may_edit(request):
-        roles = request.state.docs_roles
+    def editor_role(roles):
         return isinstance(roles, list) and any(r in ("editor", "admin", "administrator") for r in roles)
 
-    def store_draft(request, key, payload):
-        if (
-            not request.headers.get("authorization")
-            and request.headers.get("origin") != origin
-        ):
-            raise HTTPException(403, "Invalid Origin")
-        uid = identity(request)
+    def may_edit(request):
+        return editor_role(request.state.docs_roles)
+
+    def save_draft(uid, roles, only_engineering, key, payload):
+        """Store a draft for review. Returns its revision ID and the document."""
         with catalog.connection(database) as db:
             db.execute("BEGIN IMMEDIATE")
-            rec = catalog.document(
-                db, uid, key, engineering_only=request.state.engineering_only
-            )
+            rec = catalog.document(db, uid, key, engineering_only=only_engineering)
             if not rec:
                 raise HTTPException(404, "Document unavailable")
-            if rec["permission"] != "edit" or not may_edit(request):
+            if rec["permission"] != "edit" or not editor_role(roles):
                 raise HTTPException(403, "Document editor required")
             if rec["revision"] != payload.base_revision:
                 raise HTTPException(409, "Published revision changed")
@@ -669,7 +853,100 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
                 """INSERT INTO revisions VALUES(?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'),?,?,?,0)""",
                 (key, rid, uid, payload.title, payload.body, ""),
             )
-            return {"id": rid, "document": key, "approved": False}
+            # A saved draft supersedes any unsaved copy of the same document.
+            db.execute("DELETE FROM pending_drafts WHERE principal=? AND document=?", (uid, key))
+            return rid, rec
+
+    def store_draft(request, key, payload):
+        if (
+            not request.headers.get("authorization")
+            and request.headers.get("origin") != origin
+        ):
+            raise HTTPException(403, "Invalid Origin")
+        uid = identity(request)
+        rid, _ = save_draft(
+            uid, request.state.docs_roles, request.state.engineering_only, key, payload
+        )
+        return {"id": rid, "document": key, "approved": False}
+
+    def text_fields(title, body, *, editable):
+        state = "" if editable else " readonly"
+        return (
+            '<label>Title <input name="title" required' + state + ' value="'
+            + html.escape(title, quote=True)
+            + '"></label><label>Document text <textarea name="body" rows="16"' + state + ">"
+            + html.escape(body)
+            + "</textarea></label>"
+        )
+
+    def draft_form(key, base_revision, title, body, button="Save draft"):
+        return (
+            '<form method="post" action="/edit/' + quote(key, safe="") + '">'
+            '<input type="hidden" name="base_revision" value="'
+            + html.escape(base_revision, quote=True) + '">'
+            + text_fields(title, body, editable=True)
+            + '<button class="primary">' + html.escape(button) + "</button></form>"
+        )
+
+    def unsaved_view(key, draft, reason, current=None, level="h1"):
+        """Explain why text was not saved and give it back. Never drop it."""
+        title, body, base = draft["title"], draft["body"], draft["base_revision"]
+        if reason == "conflict" and current:
+            heading = "This document changed while you were editing"
+            latest = (
+                '<a target="_blank" rel="noopener" href="' + html.escape(current["bookmark"], quote=True)
+                + '">Open the latest version in a new tab</a>'
+            )
+            content = (
+                "<p>Someone published a newer version, so your draft wasn't saved. Your text is below.</p>"
+                "<p>" + latest + ", compare it with your text, then save your text as a draft of the latest version.</p>"
+                + draft_form(key, current["revision"], title, body, "Save as a draft of the latest version")
+                + "<details><summary>Latest published text</summary><pre>"
+                + html.escape(current["body"]) + "</pre></details>"
+            )
+        elif reason == "resume":
+            heading = "Your draft hasn't been saved yet"
+            content = (
+                "<p>Internal Documents kept your text when saving didn't finish. "
+                "Review it, then select <strong>Save draft</strong>.</p>"
+                + draft_form(key, base, title, body)
+            )
+        elif reason == "sign-in":
+            heading = "Sign in again to save your draft"
+            content = (
+                "<p>Your sign-in ended before your draft was saved. Your text is still on this page.</p>"
+                '<ol><li><a target="_blank" rel="noopener" href="/sign-in">Sign in in a new tab</a>.</li>'
+                "<li>Come back to this tab and select <strong>Save draft</strong>.</li></ol>"
+                + draft_form(key, base, title, body)
+            )
+        elif reason == "outage":
+            heading = "Your draft hasn't been saved yet"
+            content = (
+                "<p>Internal Documents can't confirm your sign-in right now. Your text is below. "
+                "Wait a minute, then select <strong>Save draft</strong> again.</p>"
+                + draft_form(key, base, title, body)
+            )
+        elif reason == "forbidden":
+            heading = "You can no longer edit this document"
+            content = (
+                "<p>Your account can't save drafts of this document any more, so your text wasn't saved. "
+                "Copy it below and send it to the document owner.</p>"
+                + text_fields(title, body, editable=False)
+            )
+        else:
+            heading = "This document is no longer available to you"
+            content = (
+                "<p>Your text wasn't saved because this document was removed or is no longer shared with you. "
+                "Copy it below and keep it somewhere safe.</p>"
+                + text_fields(title, body, editable=False)
+            )
+        return heading, "<" + level + ">" + heading + "</" + level + ">" + content
+
+    def unsaved_page(key, draft, reason, status, current=None):
+        heading, content = unsaved_view(key, draft, reason, current)
+        response = page(heading, content, signed_in=reason not in ("sign-in", "outage"))
+        response.status_code = status
+        return response
 
     @app.post("/api/documents/{key}/drafts", status_code=201)
     async def draft(request: Request, key: str):
@@ -721,56 +998,87 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
             )
         except (KeyError, ValueError):
             raise HTTPException(422, "Invalid draft")
+        unsaved = payload.model_dump()
+        uid = None
         try:
-            result = store_draft(request, key, payload)
-        except HTTPException as failure:
-            if failure.status_code == 409:
-                # Never discard an editor's text because someone else
-                # published first. Show it back so it can be reapplied.
-                response = page(
-                    "Document changed",
-                    "<h1>Document changed while you were editing</h1>"
-                    "<p>A newer revision was published, so your draft was not saved. "
-                    "Copy your text, reopen the document, and apply your changes to the current revision.</p>"
-                    '<label>Title <input readonly value="'
-                    + html.escape(payload.title, quote=True)
-                    + '"></label><label>Document text <textarea readonly rows="12">'
-                    + html.escape(payload.body)
-                    + "</textarea></label>",
-                    signed_in=True,
-                )
-                response.status_code = 409
-                return response
-            if failure.status_code not in (401, 503):
-                raise
-            # Keep submitted work only in this private no-store response. A new
-            # tab can establish a fresh host-only session before resubmission.
-            response = page(
-                "Draft awaiting sign-in",
-                "<h1>Draft awaiting sign-in</h1>"
-                '<p>Your changes are still in this tab. <a target="_blank" rel="noopener" href="/sign-in">Sign in in another tab</a>, then save again.</p>'
-                '<form method="post" action="/edit/'
-                + quote(key, safe="")
-                + '"><input type="hidden" name="base_revision" value="'
-                + html.escape(payload.base_revision, quote=True)
-                + '">'
-                '<label>Title <input name="title" value="'
-                + html.escape(payload.title, quote=True)
-                + '"></label>'
-                '<label>Document text <textarea name="body">'
-                + html.escape(payload.body)
-                + "</textarea></label><button>Save draft</button></form>",
+            uid = identity(request)
+            _, rec = save_draft(
+                uid, request.state.docs_roles, request.state.engineering_only, key, payload
             )
-            response.status_code = failure.status_code
-            return response
-        return page(
-            "Draft saved",
-            "<h1>Draft saved</h1><p>Revision "
-            + html.escape(result["id"])
-            + " is awaiting review.</p>"
-            '<div class="actions"><a class="button" href="/">Back to documents</a></div>',
-            signed_in=True,
-        )
+        except HTTPException as failure:
+            # Never discard an editor's text. Every failure below either saves
+            # it after sign-in or shows it back in this private no-store page.
+            if failure.status_code == 401:
+                lapsed = lapsed_identity(request)
+                if lapsed:
+                    author, claims = lapsed
+                    with catalog.connection(database) as db:
+                        rec = catalog.document(db, author, key, engineering_only=engineering_only(claims))
+                    if rec and rec["permission"] == "edit":
+                        # Renew sign-in, then save automatically for the same person.
+                        return begin_sign_in(
+                            rec["bookmark"], pending={"principal": author, "document": key, **unsaved},
+                        )
+                return unsaved_page(key, unsaved, "sign-in", 401)
+            if failure.status_code == 503:
+                return unsaved_page(key, unsaved, "outage", 503)
+            if failure.status_code == 409:
+                with catalog.connection(database) as db:
+                    current = catalog.document(
+                        db, uid, key, engineering_only=request.state.engineering_only
+                    )
+                return unsaved_page(key, unsaved, "conflict" if current else "unavailable", 409, current)
+            if failure.status_code in (403, 404) and uid:
+                reason = "forbidden" if failure.status_code == 403 else "unavailable"
+                return unsaved_page(key, unsaved, reason, failure.status_code)
+            raise
+        # Post/redirect/get: reloading the confirmation never saves a second copy.
+        return RedirectResponse(rec["bookmark"] + "?draft=saved", 303)
+
+    @app.get("/drafts/recovered")
+    def recovered(request: Request):
+        uid = web_identity(request)
+        if isinstance(uid, Response):
+            return uid
+        with catalog.connection(database) as db:
+            rows = db.execute(
+                """SELECT * FROM pending_drafts WHERE principal=? AND challenge IS NULL AND expires>?
+                   ORDER BY created DESC""",
+                (uid, clock()),
+            ).fetchall()
+            documents = {
+                row["id"]: catalog.document(
+                    db, uid, row["document"], engineering_only=request.state.engineering_only
+                )
+                for row in rows
+            }
+        if not rows:
+            return RedirectResponse("/", 303)
+        sections = []
+        for row in rows:
+            current = documents[row["id"]]
+            if not current:
+                reason = "unavailable"
+            elif row["reason"] == "forbidden" and not (current["permission"] == "edit" and may_edit(request)):
+                reason = "forbidden"
+            elif current["revision"] == row["base_revision"]:
+                reason = "resume"
+            else:
+                # Offer to save the text as a draft of whatever is published now.
+                reason = "conflict"
+            heading, content = unsaved_view(
+                row["document"], dict(row), reason, current, level="h2" if len(rows) > 1 else "h1"
+            )
+            sections.append(
+                "<section><p class=\"meta\">Unsaved since " + html.escape(when(
+                    datetime.fromtimestamp(row["created"], timezone.utc).isoformat(), with_time=True
+                )) + " · kept until " + html.escape(when(
+                    datetime.fromtimestamp(row["expires"], timezone.utc).isoformat(), with_time=True
+                )) + "</p>" + content + "</section>"
+            )
+        title = heading if len(rows) == 1 else "Your unsaved changes"
+        intro = "" if len(rows) == 1 else "<h1>Your unsaved changes</h1>"
+        return page(title, intro + "".join(sections), signed_in=True)
 
     @app.get("/signed-out")
     def signed_out():
@@ -830,9 +1138,7 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
             + '">'
             + html.escape(row["title"])
             + "</a><small>"
-            + html.escape(
-                row["collection"] + " · " + row["product"] + " · " + row["discipline"]
-            )
+            + html.escape(shelf(row))
             + "</small></li>"
             for row in rows
         )
@@ -844,10 +1150,22 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
             and any(role in ("admin", "administrator") for role in request.state.docs_roles)
             else ""
         )
-        if entries:
-            listing = '<ul class="documents">' + entries + "</ul>"
+        count = str(len(rows)) + (" document" if len(rows) == 1 else " documents")
+        if entries and q:
+            listing = (
+                '<p class="meta" role="status">' + count + " match “" + html.escape(q)
+                + '”. <a href="/">Clear search</a></p><ul class="documents">' + entries + "</ul>"
+            )
+        elif entries:
+            listing = (
+                '<p class="meta">' + count + ' shared with you</p><ul class="documents">' + entries + "</ul>"
+            )
         elif q:
-            listing = "<p>No matching documents.</p>"
+            listing = (
+                '<p role="status">No matching documents for “' + html.escape(q) + "”.</p>"
+                '<p>Try fewer or different words. Search looks at titles, collections, products '
+                'and document text. <a href="/">Show all documents</a></p>'
+            )
         else:
             listing = (
                 "<p>No documents are shared with you yet. "
@@ -865,69 +1183,113 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
         )
 
     @app.get("/docs/{bookmark:path}")
-    def preview(request: Request, bookmark: str):
+    def preview(request: Request, bookmark: str, draft: str = "", start: str = ""):
         uid = web_identity(request)
         if isinstance(uid, Response):
             return uid
         rec = load_doc(request, uid, "/docs/" + bookmark, True)
+        can_edit = rec["permission"] == "edit" and may_edit(request)
+        own_draft = unsaved = None
+        if can_edit:
+            with catalog.connection(database) as db:
+                own_draft = catalog.latest_draft(db, uid, rec["id"])
+                unsaved = db.execute(
+                    """SELECT created FROM pending_drafts WHERE principal=? AND document=?
+                       AND challenge IS NULL AND expires>? ORDER BY created DESC LIMIT 1""",
+                    (uid, rec["id"], clock()),
+                ).fetchone()
         history = "".join(
             "<li>Revision " + html.escape(revision["id"])
             + (" (current)" if revision["id"] == rec["revision"] else "")
-            + "<small>" + html.escape(revision["created"]) + " · "
-            + html.escape(revision["author"]) + "</small></li>"
+            + "<small>" + html.escape(when(revision["created"], with_time=True)) + " · by "
+            + html.escape(person(revision["author"], uid)) + "</small></li>"
             for revision in rec["revisions"]
         )
         links = "".join(
-            '<li><a href="/api/attachments/'
+            '<li><a download href="/api/attachments/'
             + quote(a["id"], safe="")
             + '">'
             + html.escape(a["name"])
-            + "</a></li>"
+            + "</a><small>"
+            + html.escape(file_type(a["name"]) + " · " + file_size(a["size"]))
+            + "</small></li>"
             for a in rec["attachments"]
+        )
+        files = (
+            '<section aria-labelledby="files"><h2 id="files">Attachments</h2><ul class="files">'
+            + links + "</ul></section>"
+            if links else ""
         )
         provenance = (
             (
                 '<p><a rel="noreferrer" href="'
                 + html.escape(rec["source"], quote=True)
-                + '">Approved source revision</a></p>'
+                + '">View the approved source</a></p>'
             )
             if rec["source"]
             else ""
         )
+        notices = ""
+        if can_edit and draft == "saved" and own_draft:
+            notices += (
+                '<div class="notice success" role="status"><p><strong>Draft saved.</strong> '
+                "Readers keep seeing the published version until your draft is approved.</p></div>"
+            )
+        if unsaved:
+            notices += (
+                '<div class="notice warning"><p>You have changes to this document that weren\'t saved. '
+                '<a href="/drafts/recovered">Review your unsaved changes</a></p></div>'
+            )
         editor = ""
-        if rec["permission"] == "edit" and may_edit(request):
+        if can_edit:
+            continuing = own_draft and start != "published"
+            source = own_draft if continuing else rec
+            draft_note = ""
+            if continuing:
+                draft_note = (
+                    '<div class="notice"><p>You\'re continuing your draft saved '
+                    + html.escape(when(own_draft["created"], with_time=True))
+                    + '. <a href="?start=published#edit">Start again from the published version</a></p>'
+                )
+                saved_at, published_at = parse_time(own_draft["created"]), parse_time(rec["created"])
+                if saved_at and published_at and saved_at < published_at:
+                    draft_note += (
+                        "<p>A newer version was published after you saved this draft. "
+                        "Check the published text above before you save.</p>"
+                    )
+                draft_note += "</div>"
             editor = (
-                '<form method="post" action="/edit/'
+                '<section class="editor" aria-labelledby="edit"><h2 id="edit">Edit a draft</h2>'
+                + draft_note
+                + '<form method="post" action="/edit/'
                 + quote(rec["id"], safe="")
-                + '"><h2>Edit a draft</h2>'
-                '<input type="hidden" name="base_revision" value="'
+                + '"><input type="hidden" name="base_revision" value="'
                 + html.escape(rec["revision"], quote=True)
                 + '">'
-                '<label>Title <input name="title" required value="'
-                + html.escape(rec["title"], quote=True)
-                + '"></label>'
-                '<label>Document text <textarea name="body" rows="12">'
-                + html.escape(rec["body"])
-                + "</textarea></label>"
-                '<button class="primary">Save draft</button></form>'
+                + text_fields(source["title"], source["body"], editable=True)
+                + '<p class="hint">Readers keep seeing the published version until your draft is approved.</p>'
+                '<button class="primary">Save draft</button></form></section>'
             )
         return page(
             rec["title"],
-            "<article><small>"
-            + html.escape(
-                rec["collection"] + " · " + rec["product"] + " · " + rec["discipline"]
-            )
-            + "</small><h1>"
+            "<article><p class=\"meta\">"
+            + html.escape(shelf(rec))
+            + "</p><h1>"
             + html.escape(rec["title"])
-            + "</h1><small>Revision "
+            + "</h1><p class=\"meta\">Updated "
+            + html.escape(when(rec["created"]))
+            + " · Revision "
             + html.escape(rec["revision"])
-            + "</small><pre>"
+            + "</p>"
+            + notices
+            + "<pre>"
             + html.escape(rec["body"])
             + "</pre>"
+            + files
             + provenance
-            + "<ul>"
-            + links
-            + "</ul><details><summary>Approved revision history</summary><ol>"
+            + "<details><summary>Approved revision history ("
+            + str(len(rec["revisions"]))
+            + ")</summary><ol>"
             + history
             + "</ol></details></article>"
             + editor,

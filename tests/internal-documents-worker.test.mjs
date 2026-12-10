@@ -157,3 +157,53 @@ test("missing, unavailable, failed or unexpectedly redirecting service fails clo
     assert.equal(await response.text(), "Internal Documents is unavailable.\n");
   }
 });
+
+test("browsers get a readable outage page with a safe next step", async () => {
+  const html = { Accept: "text/html,application/xhtml+xml" };
+  const read = await worker.fetch(new Request(root + '/docs/a"b?q=<x>', { headers: html }), {});
+  assert.equal(read.status, 503);
+  assert.match(read.headers.get("content-type"), /^text\/html/);
+  assert.equal(read.headers.get("cache-control"), "private, no-store, no-transform");
+  assert.match(read.headers.get("content-security-policy"), /^default-src 'none';/);
+  const page = await read.text();
+  assert.match(page, /<h1>Internal Documents is temporarily unavailable<\/h1>/);
+  assert.match(page, /href="\/docs\/a%22b\?q=%3Cx%3E">Try again<\/a>/);
+  assert.doesNotMatch(page, /draft/);
+
+  const save = await worker.fetch(new Request(root + "/edit/doc", { method: "POST", headers: html, body: "x" }), {
+    DOCUMENTS_SERVICE: { fetch() { throw Error("connector down"); } },
+  });
+  const saving = await save.text();
+  assert.equal(save.status, 503);
+  assert.match(saving, /If you were saving a draft, it wasn't saved/);
+  assert.match(saving, /href="\/">Try again/);
+  assert.doesNotMatch(saving, /connector down/);
+
+  const api = await worker.fetch(new Request(root + "/api/documents", { headers: html }), {});
+  assert.equal(await api.text(), "Internal Documents is unavailable.\n");
+});
+
+test("passes the service's own recovery pages but hides other server errors", async () => {
+  const csp = "default-src 'none'; img-src 'self'";
+  const own = "<h1>Your draft hasn't been saved yet</h1><textarea>unsaved text</textarea>";
+  const relayed = await worker.fetch(new Request(root + "/edit/doc", { method: "POST" }), {
+    DOCUMENTS_SERVICE: { fetch: () => new Response(own, {
+      status: 503, headers: { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": csp },
+    }) },
+  });
+  assert.equal(relayed.status, 503);
+  assert.equal(await relayed.text(), own);
+  assert.equal(relayed.headers.get("cache-control"), "private, no-store, no-transform");
+
+  for (const [status, headers] of [
+    [503, { "Content-Type": "text/html" }],
+    [500, { "Content-Type": "text/html", "Content-Security-Policy": csp }],
+    [503, { "Content-Type": "text/plain", "Content-Security-Policy": csp }],
+  ]) {
+    const hidden = await worker.fetch(new Request(root + "/"), {
+      DOCUMENTS_SERVICE: { fetch: () => new Response("private details", { status, headers }) },
+    });
+    assert.equal(hidden.status, 503);
+    assert.equal(await hidden.text(), "Internal Documents is unavailable.\n");
+  }
+});

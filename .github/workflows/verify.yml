@@ -26,3 +26,34 @@ jobs:
       - name: Verify provisioned Node runtime
         run: node -e "if (process.versions.node.split('.')[0] !== '24') process.exit(1)"
       - run: node --test tests/internal-documents-worker.test.mjs
+
+  browser-journeys:
+    runs-on: ${{ fromJSON(!github.event.pull_request.head.repo.fork && vars.ONESA_LINUX_RUNNER || '"ubuntu-24.04"') }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+      - name: Install the browser suite
+        working-directory: tests/e2e
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: Browser journeys and WCAG 2.2 AA checks on the local synthetic fixture
+        working-directory: tests/e2e
+        run: npx playwright test
+      - name: Retain failed browser traces
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: internal-documents-browser-traces
+          path: tests/e2e/test-results/
+          if-no-files-found: warn
+          retention-days: 3

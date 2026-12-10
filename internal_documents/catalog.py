@@ -43,6 +43,10 @@ REQUIRED_COLUMNS = {
     "challenges": {"state", "binding", "verifier", "nonce", "destination", "expires"},
     "sessions": {"id", "access_token", "expires"},
     "registration_returns": {"binding", "destination", "expires"},
+    "pending_drafts": {
+        "id", "challenge", "principal", "document", "base_revision",
+        "title", "body", "reason", "created", "expires",
+    },
 }
 
 
@@ -238,17 +242,51 @@ JOIN revisions r ON r.document=d.id AND r.id=d.current AND r.approved=1 """
 FIELDS = "d.id,d.collection,d.product,d.discipline,d.bookmark,d.author,r.title,r.id AS revision,g.permission"
 
 
+HAYSTACK = (
+    "lower(d.collection || char(10) || r.title || char(10) || d.product"
+    " || char(10) || d.discipline || char(10) || r.body)"
+)
+# Enough words for any realistic query; a 256-character query stays bounded.
+MAX_TERMS = 12
+
+
+def terms(query):
+    """Split a search into words. Every word must match, in any order."""
+    return query.split()[:MAX_TERMS]
+
+
 def search(db, uid, query, engineering_only=False):
+    words = terms(query)
+    # Each word must appear in the title, metadata or published text.
+    # Documents whose title holds more of the words come first.
+    matches = "".join(" AND instr(" + HAYSTACK + ",lower(?))>0" for _ in words)
+    in_title = " + ".join(["(instr(lower(r.title),lower(?))>0)" for _ in words])
+    rank = "(" + in_title + ") DESC," if words else ""
     return [
         dict(row)
         for row in db.execute(
             "SELECT "
             + FIELDS
             + JOIN
-            + "WHERE g.principal=? AND (?=0 OR d.collection='engineering') AND instr(lower(d.collection || char(10) || r.title || char(10) || d.product || char(10) || d.discipline),lower(?))>0 ORDER BY d.product,r.title,d.id",
-            (uid, engineering_only, query),
+            + "WHERE g.principal=? AND (?=0 OR d.collection='engineering')"
+            + matches
+            + " ORDER BY "
+            + rank
+            + "d.product,r.title,d.id",
+            (uid, engineering_only, *words, *words),
         )
     ]
+
+
+def latest_draft(db, uid, document_id):
+    """The newest unpublished draft this person wrote for one document."""
+    row = db.execute(
+        """SELECT id,title,body,created FROM revisions
+           WHERE document=? AND author=? AND approved=0
+           ORDER BY julianday(created) DESC, rowid DESC LIMIT 1""",
+        (document_id, uid),
+    ).fetchone()
+    return dict(row) if row else None
 
 
 def document(db, uid, key, bookmark=False, engineering_only=False):
@@ -277,7 +315,9 @@ def document(db, uid, key, bookmark=False, engineering_only=False):
     result["attachments"] = [
         dict(row)
         for row in db.execute(
-            "SELECT id,name,digest FROM attachments WHERE document=? AND revision=? ORDER BY id",
+            """SELECT a.id,a.name,a.digest,length(o.bytes) AS size FROM attachments a
+               JOIN objects o ON o.digest=a.digest
+               WHERE a.document=? AND a.revision=? ORDER BY a.id""",
             (result["id"], result["revision"]),
         )
     ]
