@@ -71,7 +71,7 @@ test("a reader returns to a bookmark, searches in plain words and downloads a fi
   await expect(page.getByRole("link", { name: "Remote work policy" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Smart Farmer system overview" })).toHaveCount(0);
   await check(page);
-  await page.getByRole("link", { name: "Internal Documents" }).first().click();
+  await page.getByRole("link", { name: "onesa Documents" }).click();
   await expect(page.getByText(/documents? shared with you/)).toBeVisible();
   await expect(page.getByRole("heading", { level: 2, name: "Engineering" })).toBeVisible();
   await check(page);

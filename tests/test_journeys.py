@@ -989,6 +989,10 @@ class Journeys(unittest.TestCase):
         # Portal administration is offered to Docs administrators only.
         self.assertNotIn("Portal Admin", guest.text)
         self.assertIn('<a href="/help">Help</a>', guest.text)
+        self.assertIn(
+            '<a class="brand" href="/"><span class="wordmark">onesa</span> <span class="product">Documents</span></a>',
+            guest.text,
+        )
         self.assertNotIn(BOOKMARK, guest.text)
 
     def test_import_rejects_missing_collection_without_legacy_attestation(self):

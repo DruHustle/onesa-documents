@@ -54,7 +54,11 @@ STYLE = (
     "header{background:var(--card);border-bottom:1px solid var(--line)}"
     "header nav{max-width:72rem;margin:0 auto;padding:.6rem 1.25rem;display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1.25rem}"
     "header form{margin:0}.tools{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1.25rem}"
-    ".brand{display:flex;align-items:center;gap:.5rem;font-weight:600;color:var(--fg);text-decoration:none;margin-right:auto}"
+    # The general Onesa wordmark with the product name boxed beside it.
+    ".brand{display:flex;align-items:center;gap:9px;color:var(--fg);text-decoration:none;margin-right:auto}"
+    ".brand .wordmark{font:700 1.8rem/1 Arial,Helvetica,sans-serif;letter-spacing:-.07em}"
+    ".brand .product{font:700 .58rem/1 Arial,Helvetica,sans-serif;letter-spacing:.12em;text-transform:uppercase;"
+    "border:1px solid currentColor;padding:.3em .4em .25em .52em}"
     "main{max-width:72rem;margin:2rem auto 3rem;padding:0 1.25rem}"
     "h1{line-height:1.2;margin:.25rem 0 1rem;font-size:2rem}"
     "h2{line-height:1.3;font-size:1.375rem;margin:2rem 0 .75rem}h3{font-size:1.125rem;margin:1.5rem 0 .5rem}"
@@ -289,7 +293,7 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
             + "</title><style>" + STYLE + "</style>"
             '<a class="skip" href="#main">Skip to content</a>'
             '<header><nav aria-label="Onesa Intranet"><a class="brand" href="/">'
-            '<img src="/brand/onesa-docs.svg" alt="" width="28" height="28">Internal Documents</a>'
+            '<span class="wordmark">onesa</span> <span class="product">Documents</span></a>'
             + tools
             + '</nav></header><main id="main">'
             + body
