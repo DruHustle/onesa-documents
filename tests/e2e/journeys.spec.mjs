@@ -30,25 +30,54 @@ test("first visit explains Internal Documents and offers sign-in", async ({ page
   await check(page);
   await page.keyboard.press("Tab");
   await expect(page.getByRole("link", { name: "Skip to content" })).toBeFocused();
+  await page.getByRole("link", { name: "How access works" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Help" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 2, name: "Getting access" })).toBeVisible();
+  await check(page);
 });
 
 test("a reader returns to a bookmark, searches in plain words and downloads a file", async ({ page }) => {
   await signIn(page, "reader", FARMER);
   await expect(page).toHaveURL(new RegExp(FARMER + "$"));
   await expect(page.getByRole("heading", { level: 1, name: "Smart Farmer system overview" })).toBeVisible();
-  await expect(page.getByText("Engineering · Smart Farmer · Architecture")).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Breadcrumb" })).toHaveText(/Documents.*Engineering.*Smart Farmer/);
+  // Markdown reads as a document: headings, tables and code, not raw symbols.
+  await expect(page.getByRole("heading", { level: 2, name: "Components" })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "Android 10 and later" })).toBeVisible();
+  await expect(page.getByText("## Components")).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Edit", exact: true })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Attachments" })).toBeVisible();
   const download = page.waitForEvent("download");
   await page.getByRole("link", { name: "Smart Farmer context diagram.pdf" }).click();
   expect((await download).suggestedFilename()).toBe("Smart Farmer context diagram.pdf");
   await check(page);
+  await page.getByRole("link", { name: "View plain text" }).click();
+  await expect(page.getByText("## Components")).toBeVisible();
+  await page.getByRole("link", { name: "View formatted" }).click();
 
+  await page.goto("/docs/smart-logistics/architecture/DATA_MODEL");
+  const outline = page.getByRole("navigation", { name: "On this page" });
+  await outline.getByRole("link", { name: "Proof of delivery" }).click();
+  await expect(page).toHaveURL(/#proof-of-delivery$/);
+  await check(page);
+  await page.goto("/docs/ai-platform/api/openapi.json");
+  await expect(page.getByText("JSON data")).toBeVisible();
+  await check(page);
+
+  await page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Engineering" }).click();
+  await expect(page.getByRole("link", { name: "Engineering 5" })).toHaveAttribute("aria-current", "page");
+  await expect(page.getByText("5 documents in Engineering shared with you")).toBeVisible();
+  await page.getByRole("link", { name: "HR 2" }).click();
+  await expect(page.getByRole("link", { name: "Remote work policy" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Smart Farmer system overview" })).toHaveCount(0);
+  await check(page);
   await page.getByRole("link", { name: "Internal Documents" }).first().click();
   await expect(page.getByText(/documents? shared with you/)).toBeVisible();
+  await expect(page.getByRole("heading", { level: 2, name: "Engineering" })).toBeVisible();
   await check(page);
   await page.getByRole("searchbox", { name: "Search documents" }).fill("restart line");
   await page.getByRole("button", { name: "Search" }).click();
-  await expect(page.getByRole("status")).toHaveText(/1 document match “restart line”/);
+  await expect(page.getByRole("status")).toHaveText(/1 document matches “restart line”/);
   await expect(page.getByRole("link", { name: "Production line restart runbook" })).toBeVisible();
   await page.getByRole("searchbox", { name: "Search documents" }).fill("receipt number");
   await page.getByRole("button", { name: "Search" }).click();
@@ -63,16 +92,23 @@ test("a reader returns to a bookmark, searches in plain words and downloads a fi
 
 test("an editor saves a draft, sees it confirmed and can continue it", async ({ page }) => {
   await signIn(page, "editor", LAPTOP);
-  const text = page.getByLabel("Document text");
+  await page.getByRole("link", { name: "Edit", exact: true }).click();
+  await expect(page).toHaveURL(/\/edit\/it-laptop$/);
+  await expect(page.getByRole("heading", { level: 1, name: "Edit “Laptop setup checklist”" })).toBeVisible();
+  await check(page);
+  await page.getByRole("link", { name: "Cancel" }).click();
+  await expect(page).toHaveURL(new RegExp(LAPTOP + "$"));
+  await page.getByRole("link", { name: "Edit", exact: true }).click();
   const marker = "Saved by the e2e suite " + Date.now();
-  await text.fill(marker);
+  await page.getByLabel("Document text").fill(marker);
   await page.getByRole("button", { name: "Save draft" }).click();
   await expect(page).toHaveURL(new RegExp(LAPTOP + "\\?draft=saved$"));
   await expect(page.getByRole("status")).toContainText("Draft saved.");
-  await expect(page.getByLabel("Document text")).toHaveValue(marker);
   await check(page);
   await page.reload();
   await expect(page.getByRole("status")).toContainText("Draft saved.");
+  await page.getByRole("link", { name: "Continue editing" }).click();
+  await expect(page.getByLabel("Document text")).toHaveValue(marker);
   await page.getByRole("link", { name: "Start again from the published version" }).click();
   await expect(page.getByLabel("Document text")).toHaveValue(/# Laptop setup checklist/);
 });
@@ -81,12 +117,14 @@ test("saving after the 5-minute session lapses renews sign-in and keeps every wo
   // A 4-second token stands in for the production 300 seconds.
   await context.addCookies([{ name: "idp-ttl", value: "4", domain: "localhost", path: "/", secure: true }]);
   await signIn(page, "editor", FARMER);
+  await page.getByRole("link", { name: "Edit", exact: true }).click();
   const marker = "Written slowly " + Date.now();
   await page.getByLabel("Document text").fill(marker);
   await page.waitForTimeout(5_000);
   await page.getByRole("button", { name: "Save draft" }).click();
   await expect(page).toHaveURL(new RegExp(FARMER + "\\?draft=saved$"));
   await expect(page.getByRole("status")).toContainText("Draft saved.");
+  await page.getByRole("link", { name: "Continue editing" }).click();
   await expect(page.getByLabel("Document text")).toHaveValue(marker);
   // Home renews too instead of looking signed out.
   await page.waitForTimeout(5_000);

@@ -267,6 +267,7 @@ def search(db, uid, query, engineering_only=False):
         for row in db.execute(
             "SELECT "
             + FIELDS
+            + ",r.created"
             + JOIN
             + "WHERE g.principal=? AND (?=0 OR d.collection='engineering')"
             + matches
