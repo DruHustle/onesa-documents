@@ -104,7 +104,13 @@ class Keys:
                 raise jwt.InvalidTokenError("Unrecognized signing key")
             return self.decode_signing_key(cached["keys"][kid])
 
-    def verify(self, token, audience):
+    def verify(self, token, audience, *, allow_expired=False):
+        """Verify signature, issuer and audience.
+
+        allow_expired only identifies who held a lapsed session. It must never
+        authorize a request: callers use it to keep an editor's unsaved text
+        for that same person while they sign in again.
+        """
         header = jwt.get_unverified_header(token)
         kid = header.get("kid")
         if (
@@ -113,13 +119,16 @@ class Keys:
             or not 0 < len(kid) <= 256
         ):
             raise jwt.InvalidTokenError("Invalid signing parameters")
+        options = {"require": ["iss", "aud", "sub", "iat", "exp"]}
+        if allow_expired:
+            options["verify_exp"] = False
         return jwt.decode(
             token,
             self.key(kid),
             algorithms=["RS256"],
             issuer=self.issuer,
             audience=audience,
-            options={"require": ["iss", "aud", "sub", "iat", "exp"]},
+            options=options,
         )
 
 

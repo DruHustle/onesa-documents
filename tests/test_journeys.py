@@ -40,6 +40,8 @@ class Journeys(unittest.TestCase):
         )
         self.jwk.update(kid="fixture", alg="RS256", use="sig")
         self.online = True
+        # The person the stand-in provider signs in at the next callback.
+        self.signer_uid = MEMBER
         self.cfg = {
             "DOCS_ISSUER": ISS,
             "DOCS_ORIGIN": WEB,
@@ -141,8 +143,8 @@ class Journeys(unittest.TestCase):
         self.assertEqual(got, self.auth["code_challenge"][0])
         self.assertEqual(code, "fixture-code")
         return {
-            "access_token": self.token(),
-            "id_token": self.token(aud="docs-web", nonce=self.auth["nonce"][0]),
+            "access_token": self.token(self.signer_uid),
+            "id_token": self.token(self.signer_uid, aud="docs-web", nonce=self.auth["nonce"][0]),
         }
 
     def start(self):
@@ -521,7 +523,7 @@ class Journeys(unittest.TestCase):
         self.assertEqual(response.json(), expected)
         preview = self.client.get(BOOKMARK, headers=self.bearer()).text
         self.assertIn("Approved revision history", preview)
-        self.assertIn("2026-09-01", preview)
+        self.assertIn("1 Sep 2026", preview)
         self.assertNotIn("draft-secret", preview)
         self.assertNotIn("Retired text", preview)
         self.assertEqual(self.client.get(url).status_code, 401)
@@ -833,7 +835,7 @@ class Journeys(unittest.TestCase):
                 self.assertEqual(response.status_code, 422)
         valid = self.client.post("/edit/old-42", content=fields + b"na%C3%AFve",
                                  headers=headers)
-        self.assertEqual(valid.status_code, 200)
+        self.assertEqual((valid.status_code, valid.headers["location"]), (303, BOOKMARK + "?draft=saved"))
         with catalog.connection(self.database) as db:
             drafts = db.execute("SELECT body FROM revisions WHERE approved=0").fetchall()
         self.assertEqual([row["body"] for row in drafts], ["naïve"])
@@ -1072,7 +1074,7 @@ class Journeys(unittest.TestCase):
         }
         valid = b"base_revision=02&title=Drawing&body=accepted"
         response = self.client.post("/edit/old-42", content=valid, headers=headers)
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, 303)
         malformed = self.client.post(
             "/edit/old-42", content=valid + b"&unexpected", headers=headers
         )
@@ -1188,7 +1190,7 @@ class Journeys(unittest.TestCase):
             headers={**self.bearer(EDITOR), "Origin": WEB},
         )
         self.assertEqual(response.status_code, 409)
-        self.assertIn("Document changed while you were editing", response.text)
+        self.assertIn("This document changed while you were editing", response.text)
         self.assertIn("Mine &lt;v2&gt;", response.text)
         self.assertIn("Careful edits &amp; notes", response.text)
         with catalog.connection(self.database) as db:
@@ -1199,13 +1201,283 @@ class Journeys(unittest.TestCase):
         self.assertIn("No documents are shared with you yet.", empty.text)
         self.assertIn('<form method="post" action="/logout">', empty.text)
         nothing = self.client.get("/", params={"q": "absent"}, headers=self.bearer())
-        self.assertIn("No matching documents.", nothing.text)
+        self.assertIn("No matching documents for “absent”.", nothing.text)
         listed = self.client.get("/", headers=self.bearer())
         self.assertIn('href="/docs/architecture/ONESA_DESIGN_SYSTEM">Test pump drawing</a>', listed.text)
         document = self.client.get(BOOKMARK, headers=self.bearer())
         self.assertIn('<form method="post" action="/logout">', document.text)
         self.assertIn("<title>Test pump drawing · Internal Documents</title>", document.text)
 
+    # --- Editing survives short sessions, conflicts and outages -------------
+
+    def sign_in_as(self, uid, destination=BOOKMARK):
+        self.signer_uid = uid
+        result = self.client.get(self.initiate(destination))
+        self.assertEqual(result.status_code, 303)
+        return result
+
+    def lapse_session(self):
+        with catalog.connection(self.database) as db:
+            db.execute("UPDATE sessions SET expires=expires-1000")
+
+    def drafts(self):
+        with catalog.connection(self.database) as db:
+            return [dict(row) for row in db.execute(
+                "SELECT author,title,body FROM revisions WHERE approved=0 ORDER BY created"
+            )]
+
+    def pending(self):
+        with catalog.connection(self.database) as db:
+            return [dict(row) for row in db.execute("SELECT * FROM pending_drafts")]
+
+    def save_form(self, title, body, base="02", **headers):
+        return self.client.post(
+            "/edit/old-42",
+            data={"base_revision": base, "title": title, "body": body},
+            headers={"Origin": WEB, **headers},
+        )
+
+    def finish_sign_in(self, started, uid):
+        """Complete a sign-in that the app started with a redirect to the provider."""
+        self.assertEqual(urlsplit(started.headers["location"]).netloc, "identity.example.test")
+        self.auth = parse_qs(urlsplit(started.headers["location"]).query)
+        self.signer_uid = uid
+        return self.client.get("/callback?code=fixture-code&state=" + self.auth["state"][0])
+
+    def test_save_after_session_lapses_renews_and_saves_for_the_same_editor(self):
+        self.sign_in_as(EDITOR)
+        cookie = self.client.cookies.get("__Host-docs-session")
+        # The browser keeps the handle for the working day, not just the token's 5 minutes.
+        self.lapse_session()
+        started = self.save_form("Pump drawing v3", "Long edit that outlived the session")
+        self.assertEqual(started.status_code, 303)
+        self.assertNotIn("prompt", self.auth_query(started))
+        self.assertEqual(self.drafts(), [])
+        [waiting] = self.pending()
+        self.assertEqual((waiting["principal"], waiting["reason"]), (EDITOR, "sign-in"))
+        saved = self.finish_sign_in(started, EDITOR)
+        self.assertEqual((saved.status_code, saved.headers["location"]), (303, BOOKMARK + "?draft=saved"))
+        self.assertNotEqual(self.client.cookies.get("__Host-docs-session"), cookie)
+        self.assertEqual(self.drafts(), [{
+            "author": EDITOR, "title": "Pump drawing v3", "body": "Long edit that outlived the session",
+        }])
+        self.assertEqual(self.pending(), [])
+        confirmation = self.client.get(BOOKMARK + "?draft=saved").text
+        self.assertIn("Draft saved.", confirmation)
+        self.assertIn("Long edit that outlived the session</textarea>", confirmation)
+        self.assertIn("continuing your draft saved", confirmation)
+
+    def auth_query(self, response):
+        return parse_qs(urlsplit(response.headers["location"]).query)
+
+    def test_text_from_a_lapsed_session_is_only_ever_saved_for_its_author(self):
+        self.sign_in_as(EDITOR)
+        self.lapse_session()
+        started = self.save_form("Editor's private notes", "Not for the next person")
+        # Someone else signs in on the same browser.
+        result = self.finish_sign_in(started, MEMBER)
+        self.assertEqual((result.status_code, result.headers["location"]), (303, BOOKMARK))
+        self.assertEqual(self.drafts(), [])
+        self.assertEqual(self.pending(), [])
+        self.assertNotIn("Not for the next person", self.client.get(BOOKMARK).text)
+        self.assertEqual(self.client.get("/drafts/recovered").status_code, 303)
+
+    def test_truly_expired_token_still_identifies_the_author_but_never_authorizes(self):
+        handle = "lapsed-session-handle"
+        expired = self.token(EDITOR, exp=int(time.time()) - 120, iat=int(time.time()) - 420)
+        with catalog.connection(self.database) as db:
+            db.execute("INSERT INTO sessions VALUES(?,?,?)",
+                       (hashlib.sha256(handle.encode()).hexdigest(), expired, int(time.time()) - 120))
+        self.client.cookies.set("__Host-docs-session", handle, domain="docs.example.test")
+        self.assertEqual(self.client.get("/api/documents").status_code, 401)
+        self.assertEqual(self.client.get(BOOKMARK).status_code, 303)
+        started = self.save_form("Title", "Written before the token expired")
+        self.assertEqual(started.status_code, 303)
+        self.assertEqual(self.drafts(), [])
+        self.assertEqual(self.finish_sign_in(started, EDITOR).headers["location"], BOOKMARK + "?draft=saved")
+        self.assertEqual(self.drafts()[0]["body"], "Written before the token expired")
+
+    def test_lapsed_session_after_sign_out_or_without_edit_rights_keeps_text_on_the_page(self):
+        self.sign_in_as(MEMBER)
+        self.lapse_session()
+        reader = self.save_form("Reader", "Reader text")
+        self.assertEqual(reader.status_code, 401)
+        self.assertIn("Sign in again to save your draft", reader.text)
+        self.assertIn("Reader text</textarea>", reader.text)
+        self.assertEqual(self.pending(), [])
+        self.client.cookies.clear()
+        self.sign_in_as(EDITOR)
+        self.client.post("/logout", headers={"Origin": WEB})
+        after = self.save_form("Signed out", "Kept in the page only")
+        self.assertEqual(after.status_code, 401)
+        self.assertIn("Kept in the page only</textarea>", after.text)
+        self.assertEqual(self.pending(), [])
+
+    def test_conflict_after_renewal_keeps_text_for_review_and_saves_against_latest(self):
+        self.sign_in_as(EDITOR)
+        self.lapse_session()
+        started = self.save_form("Mine", "Edits based on 02")
+        with catalog.connection(self.database) as db:
+            db.execute("INSERT INTO revisions VALUES(?,?,?,?,?,?,?,?)",
+                       ("old-42", "03", ADMIN, "2026-12-01T00:00:00Z", "Newer", "Published meanwhile", "", 1))
+            db.execute("UPDATE documents SET current='03' WHERE id='old-42'")
+        result = self.finish_sign_in(started, EDITOR)
+        self.assertEqual(result.headers["location"], "/drafts/recovered")
+        self.assertEqual(self.drafts(), [])
+        review = self.client.get("/drafts/recovered")
+        self.assertEqual(review.status_code, 200)
+        self.assertIn("This document changed while you were editing", review.text)
+        self.assertIn("Edits based on 02</textarea>", review.text)
+        self.assertIn('name="base_revision" value="03"', review.text)
+        self.assertIn("Published meanwhile", review.text)
+        document = self.client.get(BOOKMARK).text
+        self.assertIn("Review your unsaved changes", document)
+        # Other people never see it.
+        self.assertEqual(self.client.get("/drafts/recovered", headers=self.bearer(MEMBER)).status_code, 303)
+        saved = self.save_form("Mine", "Edits based on 02", base="03")
+        self.assertEqual(saved.headers["location"], BOOKMARK + "?draft=saved")
+        self.assertEqual(self.pending(), [])
+        self.assertEqual(self.client.get("/drafts/recovered").status_code, 303)
+
+    def test_lost_edit_rights_or_access_after_renewal_returns_text_read_only(self):
+        for change, heading in (
+            ("UPDATE grants SET permission='read' WHERE principal=?", "You can no longer edit this document"),
+            ("DELETE FROM grants WHERE principal=?", "This document is no longer available to you"),
+        ):
+            with self.subTest(heading=heading):
+                self.client.cookies.clear()
+                with catalog.connection(self.database) as db:
+                    db.execute("DELETE FROM grants WHERE principal=?", (EDITOR,))
+                    db.execute("INSERT INTO grants VALUES('old-42',?,'edit')", (EDITOR,))
+                self.sign_in_as(EDITOR)
+                self.lapse_session()
+                started = self.save_form("Kept", "Text to copy " + heading)
+                with catalog.connection(self.database) as db:
+                    db.execute(change, (EDITOR,))
+                self.assertEqual(self.finish_sign_in(started, EDITOR).headers["location"], "/drafts/recovered")
+                review = self.client.get("/drafts/recovered").text
+                self.assertIn(heading, review)
+                self.assertIn("readonly>Text to copy " + heading + "</textarea>", review)
+                self.assertNotIn("Approved content", review)
+
+    def test_role_downgrade_or_removed_access_while_editing_shows_text_back(self):
+        downgraded = self.save_form(
+            "Draft", "Still mine", **self.bearer(EDITOR, **{"https://onesa.eu/claims/roles": ["viewer"]})
+        )
+        self.assertEqual(downgraded.status_code, 403)
+        self.assertIn("You can no longer edit this document", downgraded.text)
+        self.assertIn("Still mine</textarea>", downgraded.text)
+        removed = self.save_form("Draft", "Copy me", **self.bearer(PORTAL))
+        self.assertEqual(removed.status_code, 404)
+        self.assertIn("Copy me</textarea>", removed.text)
+
+    def test_signing_key_outage_while_saving_explains_and_keeps_text(self):
+        headers = self.bearer(EDITOR)
+        for cache in self.root.glob("jwks-*.json"):
+            cache.unlink()
+        self.online = False
+        self.client = self.start()
+        response = self.save_form("Title", "Outage text", **headers)
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("Your draft hasn't been saved yet", response.text)
+        self.assertIn("Outage text</textarea>", response.text)
+
+    def test_unsaved_texts_are_bounded_per_person(self):
+        self.sign_in_as(EDITOR)
+        for attempt in range(6):
+            self.lapse_session()
+            self.save_form("Attempt", "Attempt %d" % attempt)
+        kept = self.pending()
+        self.assertEqual(len(kept), 3)
+        self.assertEqual({row["principal"] for row in kept}, {EDITOR})
+
+    def test_saved_draft_redirects_and_editor_can_continue_or_restart(self):
+        saved = self.save_form("Pump v3", "My saved draft", **self.bearer(EDITOR))
+        self.assertEqual((saved.status_code, saved.headers["location"]), (303, BOOKMARK + "?draft=saved"))
+        page = self.client.get(BOOKMARK + "?draft=saved", headers=self.bearer(EDITOR)).text
+        self.assertIn('class="notice success" role="status"', page)
+        self.assertIn("My saved draft</textarea>", page)
+        self.assertIn('value="Pump v3"', page)
+        self.assertIn('href="?start=published#edit"', page)
+        fresh = self.client.get(BOOKMARK + "?start=published", headers=self.bearer(EDITOR)).text
+        self.assertIn("Approved content</textarea>", fresh)
+        # Readers and other editors never see someone else's draft.
+        for uid in (MEMBER, ADMIN):
+            self.assertNotIn("My saved draft", self.client.get(BOOKMARK, headers=self.bearer(uid)).text)
+        self.assertNotIn("Draft saved", self.client.get(BOOKMARK + "?draft=saved", headers=self.bearer()).text)
+        self.assertEqual(self.client.get("/api/documents/old-42", headers=self.bearer()).json()["body"], "Approved content")
+
+    def test_draft_saved_before_a_newer_publication_is_flagged(self):
+        self.save_form("Old", "Draft on 02", **self.bearer(EDITOR))
+        with catalog.connection(self.database) as db:
+            db.execute("INSERT INTO revisions VALUES(?,?,?,?,?,?,?,?)",
+                       ("old-42", "03", ADMIN, "2099-01-01T00:00:00Z", "Newer", "Newest text", "", 1))
+            db.execute("UPDATE documents SET current='03' WHERE id='old-42'")
+        page = self.client.get(BOOKMARK, headers=self.bearer(EDITOR)).text
+        self.assertIn("A newer version was published after you saved this draft.", page)
+        self.assertIn('name="base_revision" value="03"', page)
+
+    def test_lapsed_session_on_home_renews_instead_of_looking_signed_out(self):
+        result = self.sign_in_as(MEMBER)
+        self.assertIn("Max-Age=28800", result.headers["set-cookie"])
+        self.assertIn("Search documents", self.client.get("/").text)
+        self.lapse_session()
+        home = self.client.get("/")
+        self.assertEqual(home.status_code, 303)
+        self.assertTrue(home.headers["location"].startswith("/sign-in?"))
+
+    def test_search_matches_every_word_in_any_order_including_document_text(self):
+        reader = self.bearer()
+        for query, found in (
+            ("pump drawing", True), ("drawing PUMP", True), ("approved content", True),
+            ("farmer drawings", True), ("pump absent", False), ("  ", True),
+        ):
+            with self.subTest(query=query):
+                rows = self.client.get("/api/documents", params={"q": query}, headers=reader).json()
+                self.assertEqual(bool(rows), found)
+        listed = self.client.get("/", params={"q": "content pump"}, headers=reader).text
+        self.assertIn("1 document match “content pump”.", listed)
+        self.assertIn('href="/">Clear search</a>', listed)
+        self.assertIn("1 document shared with you", self.client.get("/", headers=reader).text)
+
+    def test_document_page_reads_in_plain_words(self):
+        page = self.client.get(BOOKMARK, headers=self.bearer(EDITOR)).text
+        self.assertIn("Engineering · farmer · Drawings", page)
+        self.assertIn("Updated 15 Oct 2026 · Revision 02", page)
+        self.assertIn("15 Oct 2026, 10:00 CEST · by you", page)
+        self.assertIn('<h2 id="files">Attachments</h2>', page)
+        self.assertIn('<a download href="/api/attachments/drawing42">drawing.pdf</a><small>PDF · 13 bytes</small>', page)
+        self.assertEqual(
+            self.client.get("/api/documents/old-42", headers=self.bearer()).json()["attachments"][0]["size"], 13
+        )
+
+    def test_office_time_and_sizes_are_readable(self):
+        from internal_documents.app import file_size, when
+
+        for value, expected in (
+            ("2026-03-29T00:59:00Z", "29 Mar 2026, 01:59 CET"),
+            ("2026-03-29T01:00:00Z", "29 Mar 2026, 03:00 CEST"),
+            ("2026-10-25T00:59:00Z", "25 Oct 2026, 02:59 CEST"),
+            ("2026-10-25T01:00:00Z", "25 Oct 2026, 02:00 CET"),
+            ("2026-12-10T14:05:33.123Z", "10 Dec 2026, 15:05 CET"),
+            ("2026-09-01", "1 Sep 2026"),
+            ("not a date", "not a date"),
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(when(value, with_time=True), expected)
+        self.assertEqual([file_size(n) for n in (0, 1023, 1536, 48_000, 5_500_000)],
+                         ["0 bytes", "1023 bytes", "1.5 KB", "47 KB", "5.2 MB"])
+
+    def test_forms_may_continue_to_onesa_sign_in_hosts_only(self):
+        policy = self.client.get("/").headers["content-security-policy"]
+        self.assertIn("form-action 'self' https://identity.example.test;", policy)
+        account = dict(self.cfg, DOCS_ACCOUNT_ORIGIN="https://account-stage.example.test")
+        with TestClient(create(account, keys=self.keys), base_url=WEB) as client:
+            policy = client.get("/").headers["content-security-policy"]
+        self.assertIn(
+            "form-action 'self' https://identity.example.test https://account-stage.example.test;", policy
+        )
+        self.assertIn("default-src 'none'", policy)
 
 if __name__ == "__main__":
     unittest.main()
