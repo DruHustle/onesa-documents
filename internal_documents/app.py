@@ -134,6 +134,35 @@ STYLE = (
     ".source{margin:0}.source figcaption{color:var(--muted);font-size:.9375rem;margin-bottom:.5rem}"
     ".source pre{margin:0;padding:1rem}"
     ".about{margin-top:2rem}"
+    # Landing: a short hero, then one icon card per thing people come here to do.
+    ".hero{max-width:44rem;margin:1rem 0 2rem}.hero h1{font-size:clamp(2rem,7vw,3rem);margin-bottom:.5rem}"
+    ".lede{font-size:1.125rem;color:var(--muted);margin:0}.nw{white-space:nowrap}"
+    ".features{list-style:none;padding:0;margin:0 0 2rem;display:grid;gap:1rem;"
+    "grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr))}"
+    ".features li{margin:0;background:var(--card);border:1px solid var(--line);border-radius:.75rem;padding:1.25rem}"
+    ".features svg{display:block;width:2rem;height:2rem;color:var(--accent);margin-bottom:.75rem}"
+    ".features h2{font-size:1.125rem;margin:0 0 .25rem}.features p{margin:0;color:var(--muted)}"
+)
+
+
+# Decorative icons from Lucide (lucide.dev, ISC licence), drawn inline so the
+# strict content policy needs no image requests.
+def icon(paths):
+    return (
+        '<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+        'stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + paths + "</svg>"
+    )
+
+
+FEATURES = (
+    (icon('<circle cx="11" cy="11" r="8"/><path d="m21 21-4.34-4.34"/>'),
+     "Find what you need", "Search every document shared with you."),
+    (icon('<path d="M12 7v14"/><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 '
+          '1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/>'),
+     "Read with ease", "Clean pages, with their files to download."),
+    (icon('<path d="M13 21h8"/><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 '
+          '4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/>'),
+     "Make it better", "Editors save drafts for approval."),
 )
 
 
@@ -1221,14 +1250,15 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
         if not request.cookies.get(SESSION) and not request.headers.get("authorization"):
             return page(
                 "Internal Documents",
-                "<h1>Where Onesa’s <span style=\"white-space:nowrap\">know-how</span> lives</h1>"
-                "<p>The designs, runbooks and policies behind Onesa, written by the teams who make it work.</p>"
-                "<p>For Onesa staff: you see the documents shared with your Onesa account, and you can download their files.</p>"
-                "<p>Sign in with your Onesa account. You'll be asked for a code from your authenticator app.</p>"
+                '<section class="hero"><h1>Your team’s <span class="nw">know-how</span>, on hand</h1>'
+                '<p class="lede">Designs, runbooks and policies for Onesa staff.</p>'
                 '<div class="actions"><a class="button primary" href="/sign-in">Sign in</a>'
-                '<a class="button" href="/register">Sign up</a></div>'
-                '<p class="hint">New to Onesa? Sign up, then an administrator approves your access. '
-                '<a href="/help">How access works</a></p>',
+                '<a class="button" href="/register">Sign up</a></div></section>'
+                '<ul class="features">'
+                + "".join(f"<li>{svg}<h2>{name}</h2><p>{line}</p></li>" for svg, name, line in FEATURES)
+                + "</ul>"
+                '<p class="hint">You’ll need a code from your authenticator app. New here? Sign up and an '
+                'administrator approves your access. <a href="/help">How access works</a></p>',
             )
         uid = web_identity(request)
         if isinstance(uid, Response):
