@@ -25,7 +25,7 @@ async function check(page) {
 
 test("first visit explains Internal Documents and offers sign-in", async ({ page }) => {
   await page.goto("/");
-  await expect(page.getByRole("heading", { level: 1, name: "Internal Documents" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Where Onesa’s know-how lives" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Sign in", exact: true })).toBeVisible();
   await check(page);
   await page.keyboard.press("Tab");

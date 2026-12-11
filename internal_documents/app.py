@@ -1221,9 +1221,9 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
         if not request.cookies.get(SESSION) and not request.headers.get("authorization"):
             return page(
                 "Internal Documents",
-                "<h1>Internal Documents</h1>"
-                "<p>Engineering designs, runbooks, HR policies and other company documents for Onesa staff. "
-                "You see the documents shared with your Onesa account, and you can download their files.</p>"
+                "<h1>Where Onesa’s <span style=\"white-space:nowrap\">know-how</span> lives</h1>"
+                "<p>The designs, runbooks and policies behind Onesa, written by the teams who make it work.</p>"
+                "<p>For Onesa staff: you see the documents shared with your Onesa account, and you can download their files.</p>"
                 "<p>Sign in with your Onesa account. You'll be asked for a code from your authenticator app.</p>"
                 '<div class="actions"><a class="button primary" href="/sign-in">Sign in</a>'
                 '<a class="button" href="/register">Sign up</a></div>'
