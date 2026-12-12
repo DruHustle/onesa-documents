@@ -177,7 +177,13 @@ class Journeys(unittest.TestCase):
         self.assertEqual(guest.status_code, 200)
         self.assertEqual(guest.headers["cache-control"], "private, no-store, no-transform")
         self.assertNotIn("set-cookie", guest.headers)
-        self.assertIn("Onesa team members", guest.text)
+        self.assertIn('<h1>Your team’s <span class="nw">know-how</span>, on hand</h1>', guest.text)
+        self.assertIn("Designs, runbooks and policies for Onesa staff.", guest.text)
+        self.assertIn("<h2>Find what you need</h2><p>Search every document shared with you.</p>", guest.text)
+        self.assertEqual(guest.text.count('<svg aria-hidden="true" focusable="false"'), 3)
+        self.assertIn("<title>Internal Documents</title>", guest.text)
+        self.assertIn("a code from your authenticator app", guest.text)
+        self.assertIn('href="/help">How access works</a>', guest.text)
         self.assertIn('href="/sign-in">Sign in</a>', guest.text)
         self.assertIn('href="/register">Sign up</a>', guest.text)
         self.assertNotIn("https://portal.onesa.eu/admin", guest.text)
@@ -984,7 +990,14 @@ class Journeys(unittest.TestCase):
         with TestClient(production, base_url="https://docs.internal.onesa.eu") as client:
             guest = client.get("/")
         self.assertEqual(guest.status_code, 200)
-        self.assertIn('href="https://portal.onesa.eu/admin">Portal Admin</a>', guest.text)
+        # Portal administration is offered to Docs administrators only.
+        self.assertNotIn("Portal Admin", guest.text)
+        self.assertIn('<a href="/help">Help</a>', guest.text)
+        self.assertIn(
+            '<a class="brand" href="/" aria-label="Onesa Documents"><img src="/brand/onesa-docs.svg" alt=""',
+            guest.text,
+        )
+        self.assertIn('<span class="wordmark" aria-hidden="true">onesa <small>documents</small></span>', guest.text)
         self.assertNotIn(BOOKMARK, guest.text)
 
     def test_import_rejects_missing_collection_without_legacy_attestation(self):
@@ -1264,8 +1277,10 @@ class Journeys(unittest.TestCase):
         self.assertEqual(self.pending(), [])
         confirmation = self.client.get(BOOKMARK + "?draft=saved").text
         self.assertIn("Draft saved.", confirmation)
-        self.assertIn("Long edit that outlived the session</textarea>", confirmation)
-        self.assertIn("continuing your draft saved", confirmation)
+        self.assertIn('href="/edit/old-42">Continue editing</a>', confirmation)
+        editor = self.client.get("/edit/old-42").text
+        self.assertIn("Long edit that outlived the session</textarea>", editor)
+        self.assertIn("continuing your draft saved", editor)
 
     def auth_query(self, response):
         return parse_qs(urlsplit(response.headers["location"]).query)
@@ -1405,11 +1420,19 @@ class Journeys(unittest.TestCase):
         self.assertEqual((saved.status_code, saved.headers["location"]), (303, BOOKMARK + "?draft=saved"))
         page = self.client.get(BOOKMARK + "?draft=saved", headers=self.bearer(EDITOR)).text
         self.assertIn('class="notice success" role="status"', page)
-        self.assertIn("My saved draft</textarea>", page)
-        self.assertIn('value="Pump v3"', page)
-        self.assertIn('href="?start=published#edit"', page)
-        fresh = self.client.get(BOOKMARK + "?start=published", headers=self.bearer(EDITOR)).text
+        self.assertNotIn("<textarea", page)
+        self.assertIn('href="/edit/old-42">Continue editing</a>', page)
+        editor = self.client.get("/edit/old-42", headers=self.bearer(EDITOR)).text
+        self.assertIn("My saved draft</textarea>", editor)
+        self.assertIn('value="Pump v3"', editor)
+        self.assertIn('href="/edit/old-42?start=published"', editor)
+        fresh = self.client.get("/edit/old-42?start=published", headers=self.bearer(EDITOR)).text
         self.assertIn("Approved content</textarea>", fresh)
+        # Links from before the Edit page existed still restart the draft.
+        legacy = self.client.get(BOOKMARK + "?start=published", headers=self.bearer(EDITOR))
+        self.assertEqual((legacy.status_code, legacy.headers["location"]), (303, "/edit/old-42?start=published"))
+        # Back on the document, the draft is waiting for approval.
+        self.assertIn("is waiting for approval", self.client.get(BOOKMARK, headers=self.bearer(EDITOR)).text)
         # Readers and other editors never see someone else's draft.
         for uid in (MEMBER, ADMIN):
             self.assertNotIn("My saved draft", self.client.get(BOOKMARK, headers=self.bearer(uid)).text)
@@ -1422,7 +1445,7 @@ class Journeys(unittest.TestCase):
             db.execute("INSERT INTO revisions VALUES(?,?,?,?,?,?,?,?)",
                        ("old-42", "03", ADMIN, "2099-01-01T00:00:00Z", "Newer", "Newest text", "", 1))
             db.execute("UPDATE documents SET current='03' WHERE id='old-42'")
-        page = self.client.get(BOOKMARK, headers=self.bearer(EDITOR)).text
+        page = self.client.get("/edit/old-42", headers=self.bearer(EDITOR)).text
         self.assertIn("A newer version was published after you saved this draft.", page)
         self.assertIn('name="base_revision" value="03"', page)
 
@@ -1445,20 +1468,106 @@ class Journeys(unittest.TestCase):
                 rows = self.client.get("/api/documents", params={"q": query}, headers=reader).json()
                 self.assertEqual(bool(rows), found)
         listed = self.client.get("/", params={"q": "content pump"}, headers=reader).text
-        self.assertIn("1 document match “content pump”.", listed)
+        self.assertIn("1 document matches “content pump”.", listed)
         self.assertIn('href="/">Clear search</a>', listed)
         self.assertIn("1 document shared with you", self.client.get("/", headers=reader).text)
 
     def test_document_page_reads_in_plain_words(self):
         page = self.client.get(BOOKMARK, headers=self.bearer(EDITOR)).text
-        self.assertIn("Engineering · farmer · Drawings", page)
-        self.assertIn("Updated 15 Oct 2026 · Revision 02", page)
+        self.assertIn(
+            '<li><a href="/">Documents</a></li><li><a href="/?collection=engineering">Engineering</a></li>'
+            "<li>farmer</li>", page,
+        )
+        self.assertIn("Drawings · Updated 15 Oct 2026 · Revision 02", page)
         self.assertIn("15 Oct 2026, 10:00 CEST · by you", page)
         self.assertIn('<h2 id="files">Attachments</h2>', page)
         self.assertIn('<a download href="/api/attachments/drawing42">drawing.pdf</a><small>PDF · 13 bytes</small>', page)
         self.assertEqual(
             self.client.get("/api/documents/old-42", headers=self.bearer()).json()["attachments"][0]["size"], 13
         )
+
+    def add_document(self, key, collection, title, body, bookmark, grantee=MEMBER, permission="read"):
+        with catalog.connection(self.database) as db:
+            db.execute(
+                "INSERT INTO documents(id,product,discipline,author,bookmark,current,collection) VALUES(?,?,?,?,?,?,?)",
+                (key, "Company", "policies", ADMIN, bookmark, "1", collection),
+            )
+            db.execute("INSERT INTO revisions VALUES(?,?,?,?,?,?,?,?)",
+                       (key, "1", ADMIN, "2026-11-01T09:00:00Z", title, body, "", 1))
+            db.execute("INSERT INTO grants VALUES(?,?,?)", (key, grantee, permission))
+
+    def test_home_groups_documents_and_filters_by_collection(self):
+        self.add_document("hr-remote", "hr", "Remote work policy", "Work from home twice a week.", "/docs/hr/remote")
+        reader = self.bearer()
+        home = self.client.get("/", headers=reader).text
+        self.assertIn('<nav aria-label="Collections">', home)
+        self.assertIn('<a href="/" aria-current="page">All <span>2</span></a>', home)
+        self.assertIn('<a href="/?collection=hr">HR <span>1</span></a>', home)
+        self.assertIn("<section><h2>Engineering</h2><h3>farmer</h3>", home)
+        self.assertIn("Drawings · Updated 15 Oct 2026", home)
+        hr = self.client.get("/", params={"collection": "hr"}, headers=reader).text
+        self.assertIn('aria-current="page">HR <span>1</span>', hr)
+        self.assertIn("1 document in HR shared with you", hr)
+        self.assertIn("Remote work policy", hr)
+        self.assertNotIn("Test pump drawing", hr)
+        found = self.client.get("/", params={"collection": "hr", "q": "home"}, headers=reader).text
+        self.assertIn("1 document in HR matches “home”.", found)
+        self.assertIn('name="collection" value="hr"', found)
+        self.assertIn('href="/?collection=hr">Clear search</a>', found)
+        # Searching inside a collection never silently widens to every collection.
+        elsewhere = self.client.get("/", params={"collection": "hr", "q": "pump"}, headers=reader).text
+        self.assertIn("No matching documents for “pump” in HR.", elsewhere)
+        self.assertIn('href="/?q=pump">Search all collections</a>', elsewhere)
+        self.assertNotIn("Test pump drawing", elsewhere)
+        # An unknown collection while browsing shows everything.
+        self.assertIn(
+            "2 documents shared with you", self.client.get("/", params={"collection": "nope"}, headers=reader).text
+        )
+        # Someone with one collection sees no filter buttons.
+        self.assertNotIn('aria-label="Collections"', self.client.get("/", headers=self.bearer(EDITOR)).text)
+
+    def test_edit_page_is_for_editors_and_survives_a_lapsed_session(self):
+        self.assertEqual(self.client.get("/edit/old-42", headers=self.bearer(EDITOR)).status_code, 200)
+        reader = self.client.get("/edit/old-42", headers={**self.bearer(), "Accept": "text/html"})
+        self.assertEqual(reader.status_code, 403)
+        self.assertIn("Editing not available", reader.text)
+        self.assertEqual(self.client.get("/edit/missing", headers=self.bearer(EDITOR)).status_code, 404)
+        self.assertNotIn(">Edit</a>", self.client.get(BOOKMARK, headers=self.bearer()).text)
+        self.assertIn('<a class="button" href="/edit/old-42">Edit</a>', self.client.get(BOOKMARK, headers=self.bearer(EDITOR)).text)
+        guest = self.client.get("/edit/old-42")
+        self.assertEqual((guest.status_code, guest.headers["location"]), (303, "/sign-in?next=%2Fedit%2Fold-42"))
+        renewed = self.finish_sign_in(self.client.get(guest.headers["location"]), EDITOR)
+        self.assertEqual(renewed.headers["location"], "/edit/old-42")
+        page = self.client.get("/edit/old-42").text
+        self.assertIn("<h1>Edit “Test pump drawing”</h1>", page)
+        self.assertIn('<form class="edit" method="post" action="/edit/old-42">', page)
+        self.assertIn('aria-describedby="body-hint"', page)
+        self.assertIn('<a class="button" href="' + BOOKMARK + '">Cancel</a>', page)
+        self.assertIn('<li><a href="' + BOOKMARK + '">Test pump drawing</a></li>', page)
+
+    def test_help_is_public_and_markdown_reads_as_a_document(self):
+        guest = self.client.get("/help")
+        self.assertEqual(guest.status_code, 200)
+        self.assertIn("<h2>Getting access</h2>", guest.text)
+        self.assertNotIn('action="/logout"', guest.text)
+        self.assertNotIn("Your account", guest.text)
+        with catalog.connection(self.database) as db:
+            db.execute(
+                "UPDATE revisions SET body=? WHERE document='old-42' AND id='02'",
+                ("# Test pump drawing\n\n## Wiring\n\n| Pin | Use |\n|---|---|\n| 1 | Power |\n\n<b>raw</b>",),
+            )
+        page = self.client.get(BOOKMARK, headers=self.bearer()).text
+        self.assertIn('<h2 id="wiring">Wiring</h2>', page)
+        self.assertIn("<td>Power</td>", page)
+        self.assertIn("&lt;b&gt;raw&lt;/b&gt;", page)
+        self.assertEqual(page.count("<h1"), 1)
+        self.assertIn('href="' + BOOKMARK + '?view=text">View plain text</a>', page)
+        plain = self.client.get(BOOKMARK + "?view=text", headers=self.bearer()).text
+        self.assertIn("## Wiring", plain)
+        self.assertIn(">View formatted</a>", plain)
+        # Stored text and the API are unchanged.
+        body = self.client.get("/api/documents/old-42", headers=self.bearer()).json()["body"]
+        self.assertTrue(body.startswith("# Test pump drawing\n\n## Wiring"))
 
     def test_office_time_and_sizes_are_readable(self):
         from internal_documents.app import file_size, when

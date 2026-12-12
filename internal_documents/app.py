@@ -23,7 +23,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import catalog
+from . import catalog, render
 from .oidc import PRODUCT, PRODUCTS, Keys, KeysUnavailable, account, https_origin
 
 SESSION = "__Host-docs-session"
@@ -43,29 +43,41 @@ RECOVERED_SECONDS = 3600
 # At most this many unsaved texts are kept per person.
 RECOVERED_LIMIT = 3
 STYLE = (
-    ":root{color-scheme:light dark;--bg:#f5f7fa;--fg:#14191f;--muted:#5a6472;--card:#fff;"
-    "--line:#d9dee5;--field:#6e7d90;--accent:#1d5bd6;--on-accent:#fff;--ok:#1f7a3f;--warn:#a15c00}"
-    "@media (prefers-color-scheme:dark){:root{--bg:#0e1217;--fg:#e7ebf0;--muted:#a3acb9;"
-    "--card:#161b22;--line:#2b323c;--field:#7592ac;--accent:#82acff;--on-accent:#0a1324;--ok:#6fd08f;--warn:#f0b45a}}"
+    # Onesa Design System 1.0 tokens with the Docs accent.
+    ":root{color-scheme:light dark;--bg:#f5f7fa;--fg:#10263e;--muted:#56677b;--card:#fff;"
+    "--line:#dae1e9;--field:#6e7d90;--accent:#1d4ed8;--on-accent:#fff;--ok:#1f7a3f;--warn:#a15c00;--code:#eef2f7;--brand-ink:#10263e;--brand-tint:#4a66c4}"
+    "@media (prefers-color-scheme:dark){:root{--bg:#0b1523;--fg:#e5edf6;--muted:#b4c4d6;"
+    "--card:#14243a;--line:#2a3f5a;--field:#7592ac;--accent:#9bc8ff;--on-accent:#0b1523;--ok:#6fd08f;--warn:#f0b45a;"
+    "--code:#0f1d30;--brand-ink:#f3f7fb;--brand-tint:#a9cbff}}"
     "*{box-sizing:border-box}"
     "body{margin:0;background:var(--bg);color:var(--fg);font:1rem/1.6 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif}"
     "header{background:var(--card);border-bottom:1px solid var(--line)}"
-    "header nav{max-width:66rem;margin:0 auto;padding:.6rem 1.25rem;display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1.25rem}"
-    "header form{margin:0}"
-    ".brand{display:flex;align-items:center;gap:.5rem;font-weight:600;color:var(--fg);text-decoration:none;margin-right:auto}"
-    "main{max-width:66rem;margin:2rem auto 3rem;padding:0 1.25rem}"
-    "h1{line-height:1.2;margin:.25rem 0 1rem}"
+    "header nav{max-width:72rem;margin:0 auto;padding:.6rem 1.25rem;display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1.25rem}"
+    "header form{margin:0}.tools{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1.25rem}"
+    # Onesa product lockup: mark + "onesa" + small product name on one baseline.
+    # The wordmark grows with text zoom but never past the narrowest phones.
+    ".brand{--brand-size:min(1.75rem,10vw);display:inline-flex;align-items:center;gap:calc(var(--brand-size)*.3);"
+    "color:var(--fg);text-decoration:none;margin-right:auto;white-space:nowrap}"
+    ".brand img{width:calc(var(--brand-size)*.82);height:auto;flex:none}"
+    ".brand .wordmark{font:800 var(--brand-size)/1 system-ui,-apple-system,'Segoe UI',Roboto,Arial,sans-serif;"
+    "letter-spacing:-.03em;color:var(--brand-ink)}"
+    ".brand .wordmark small{display:inline;font-size:.43em;font-weight:400;letter-spacing:0;"
+    "color:var(--brand-tint)}"
+    "main{max-width:72rem;margin:2rem auto 3rem;padding:0 1.25rem}"
+    "h1{line-height:1.2;margin:.25rem 0 1rem;font-size:2rem}"
+    "h2{line-height:1.3;font-size:1.375rem;margin:2rem 0 .75rem}h3{font-size:1.125rem;margin:1.5rem 0 .5rem}"
     "a{color:var(--accent)}"
-    "a:focus-visible,button:focus-visible,input:focus-visible,textarea:focus-visible,summary:focus-visible"
-    "{outline:3px solid var(--accent);outline-offset:2px}"
+    "a:focus-visible,button:focus-visible,input:focus-visible,textarea:focus-visible,summary:focus-visible,"
+    "[tabindex]:focus-visible{outline:3px solid var(--accent);outline-offset:2px}"
     "button,.button{display:inline-block;font:inherit;line-height:1.2;padding:.55rem 1rem;border-radius:.5rem;"
-    "border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer;text-decoration:none}"
+    "border:1px solid var(--field);background:var(--card);color:var(--fg);cursor:pointer;text-decoration:none}"
     ".primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}"
     ".actions{display:flex;flex-wrap:wrap;gap:.75rem;margin:1.5rem 0}"
     # Form fields need a 3:1 boundary (WCAG 1.4.11), unlike decorative lines.
     "input,textarea{font:inherit;width:100%;margin-top:.25rem;padding:.5rem .75rem;border:1px solid var(--field);"
     "border-radius:.5rem;background:var(--card);color:var(--fg)}"
     "textarea{min-height:12rem;resize:vertical}"
+    ".edit textarea{min-height:60vh;font:.9375rem/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}"
     ".skip{position:absolute;left:-999px;top:.5rem;z-index:1;background:var(--card);padding:.5rem 1rem}"
     ".skip:focus{left:1rem}"
     ".notice{border:1px solid var(--line);border-left:4px solid var(--accent);background:var(--card);"
@@ -78,13 +90,89 @@ STYLE = (
     ".files small{display:inline;margin-left:.5rem}"
     ".editor{margin-top:2.5rem;padding-top:1.5rem;border-top:1px solid var(--line)}"
     "label{display:block;margin:.75rem 0}"
-    "form[role=search]{display:flex;flex-wrap:wrap;align-items:end;gap:.75rem;margin:1rem 0 1.5rem}"
+    "form[role=search]{display:flex;flex-wrap:wrap;align-items:end;gap:.75rem;margin:1rem 0}"
     "form[role=search] label{flex:1 1 16rem;margin:0}"
     "pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;background:var(--card);"
     "border:1px solid var(--line);border-radius:.5rem;padding:1rem 1.25rem}"
-    "ul.documents{list-style:none;padding:0}"
-    "ul.documents li{background:var(--card);border:1px solid var(--line);border-radius:.5rem;padding:.75rem 1rem;margin:.75rem 0}"
+    "ul.documents{list-style:none;padding:0;margin:.5rem 0 1.5rem;display:grid;gap:.75rem;"
+    "grid-template-columns:repeat(auto-fill,minmax(min(100%,21rem),1fr))}"
+    "ul.documents li{background:var(--card);border:1px solid var(--line);border-radius:.5rem;padding:.75rem 1rem;margin:0}"
+    "ul.documents a{font-weight:600}"
     "article,li{margin:1rem 0}small{display:block;color:var(--muted)}"
+    # Collections, breadcrumbs and the document heading.
+    ".chips{display:flex;flex-wrap:wrap;gap:.5rem;margin:0 0 1.5rem;padding:0;list-style:none}"
+    ".chips li{margin:0}.chips a{display:inline-block;padding:.3rem .8rem;border:1px solid var(--field);"
+    "border-radius:999px;color:var(--fg);text-decoration:none}"
+    ".chips a[aria-current]{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}"
+    ".chips span{color:inherit;opacity:.85}"
+    ".crumbs ol{display:flex;flex-wrap:wrap;gap:.25rem;list-style:none;padding:0;margin:0 0 .5rem;"
+    "font-size:.9375rem;color:var(--muted)}.crumbs li{margin:0}"
+    ".crumbs li+li::before{content:'/';margin-right:.25rem}"
+    ".heading{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:.75rem 1.5rem;"
+    "max-width:50rem}"
+    ".heading h1{margin-bottom:.25rem}"
+    # Reading: a comfortable line length, real headings, tables and code.
+    ".reading{display:grid;grid-template-columns:minmax(0,50rem);gap:1.5rem;margin:1.5rem 0}"
+    "@media (min-width:64rem){.reading.with-toc{grid-template-columns:minmax(0,50rem) 15rem}"
+    ".toc{order:2;position:sticky;top:1rem;align-self:start}}"
+    ".toc{font-size:.9375rem;border-left:3px solid var(--line);padding-left:1rem}"
+    ".toc p{margin:0 0 .25rem;font-weight:600}.toc ol{margin:0;padding-left:1.1rem}.toc li{margin:.25rem 0}"
+    ".doc{background:var(--card);border:1px solid var(--line);border-radius:.75rem;padding:1.25rem 1.5rem;min-width:0}"
+    "@media (max-width:40rem){.doc{padding:1rem}}"
+    ".prose{overflow-wrap:break-word}"
+    ".prose>:first-child{margin-top:0}.prose li{margin:.25rem 0}"
+    ".prose code,.source code{font:.9em ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}"
+    ".prose :not(pre)>code{background:var(--code);border-radius:.25rem;padding:.1em .3em}"
+    ".prose pre,.source pre{background:var(--code);border:0;white-space:pre-wrap;overflow-wrap:anywhere}"
+    ".prose pre.text{background:none;padding:0;font:inherit}"
+    ".prose blockquote{margin:1rem 0;padding:.25rem 1rem;border-left:4px solid var(--line);color:var(--muted)}"
+    ".prose hr{border:0;border-top:1px solid var(--line);margin:2rem 0}"
+    ".table{overflow-x:auto;margin:1rem 0}"
+    ".table table{border-collapse:collapse;min-width:100%}"
+    ".table th,.table td{border:1px solid var(--line);padding:.4rem .7rem;text-align:left;vertical-align:top}"
+    ".table th{background:var(--code)}"
+    ".source{margin:0}.source figcaption{color:var(--muted);font-size:.9375rem;margin-bottom:.5rem}"
+    ".source pre{margin:0;padding:1rem}"
+    ".about{margin-top:2rem}"
+    # Landing: a short hero, then one icon card per thing people come here to do.
+    ".hero{max-width:44rem;margin:1rem 0 2rem}.hero h1{font-size:clamp(2rem,7vw,3rem);margin-bottom:.5rem}"
+    ".lede{font-size:1.125rem;color:var(--muted);margin:0}.nw{white-space:nowrap}"
+    ".features{list-style:none;padding:0;margin:0 0 2rem;display:grid;gap:1rem;"
+    "grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr))}"
+    ".features li{margin:0;background:var(--card);border:1px solid var(--line);border-radius:.75rem;padding:1.25rem}"
+    ".features svg{display:block;width:2rem;height:2rem;color:var(--accent);margin-bottom:.75rem}"
+    ".features h2{font-size:1.125rem;margin:0 0 .25rem}.features p{margin:0;color:var(--muted)}"
+)
+
+
+# Decorative icons from Lucide (lucide.dev, ISC licence), drawn inline so the
+# strict content policy needs no image requests.
+def icon(paths):
+    return (
+        '<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+        'stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + paths + "</svg>"
+    )
+
+
+FEATURES = (
+    (icon('<circle cx="11" cy="11" r="8"/><path d="m21 21-4.34-4.34"/>'),
+     "Find what you need", "Search every document shared with you."),
+    (icon('<path d="M12 7v14"/><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 '
+          '1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/>'),
+     "Read with ease", "Clean pages, with their files to download."),
+    (icon('<path d="M13 21h8"/><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 '
+          '4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/>'),
+     "Make it better", "Editors save drafts for approval."),
+)
+
+
+# The Onesa product lockup, used wherever Internal Documents shows its brand.
+# One accessible name; the parts are hidden so it isn't read twice. The space
+# keeps the visible words matching that name (WCAG 2.5.3, label in name).
+LOCKUP = (
+    '<a class="brand" href="/" aria-label="Onesa Documents">'
+    '<img src="/brand/onesa-docs.svg" alt="" width="23" height="23">'
+    '<span class="wordmark" aria-hidden="true">onesa <small>documents</small></span></a>'
 )
 
 
@@ -165,9 +253,11 @@ def person(author, uid):
     return "you" if author == uid else "Onesa user " + author[:8]
 
 
-# Pages outside /docs/ that sign-in may return to. The recovery page keeps an
+# Single pages that sign-in may return to. The recovery page keeps an
 # editor's unsaved text for an hour, far longer than a 5-minute session.
 RETURN_PAGES = ("/", "/drafts/recovered")
+# Signed-in page areas besides bookmarks: the draft editor for one document.
+RETURN_AREAS = ("/docs/", "/edit/")
 
 
 def safe_destination(value):
@@ -182,7 +272,7 @@ def safe_destination(value):
         or not value.startswith("/")
         or any(c in value for c in ("\\", "\r", "\n", "#"))
         or "%" in u.path
-        or (u.path not in RETURN_PAGES and not u.path.startswith("/docs/"))
+        or (u.path not in RETURN_PAGES and not u.path.startswith(RETURN_AREAS))
         or len(value) > 4096
     ):
         raise HTTPException(400, "Invalid document return address")
@@ -231,12 +321,13 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
     ):
         raise ValueError("Staging Internal Documents requires nonproduction Identity hosts")
 
-    def page(title, body, *, signed_in=False):
-        intranet = (
-            '<a href="https://portal.onesa.eu/admin">Portal Admin</a>'
-            if environment == "production"
-            else ""
-        )
+    def page(title, body, *, signed_in=False, admin=False):
+        links = '<a href="/help">Help</a>'
+        if signed_in:
+            links += '<a href="' + html.escape(account_origin + "/account", quote=True) + '">Your account</a>'
+        if admin and environment == "production":
+            links += '<a href="https://portal.onesa.eu/admin">Portal Admin</a>'
+        tools = '<div class="tools">' + links + (SIGN_OUT if signed_in else "") + "</div>"
         heading = title if title == "Internal Documents" else title + " · Internal Documents"
         return HTMLResponse(
             '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -244,10 +335,8 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
             + html.escape(heading)
             + "</title><style>" + STYLE + "</style>"
             '<a class="skip" href="#main">Skip to content</a>'
-            '<header><nav aria-label="Onesa Intranet"><a class="brand" href="/">'
-            '<img src="/brand/onesa-docs.svg" alt="" width="28" height="28">Internal Documents</a>'
-            + intranet
-            + (SIGN_OUT if signed_in else "")
+            '<header><nav aria-label="Onesa Intranet">' + LOCKUP
+            + tools
             + '</nav></header><main id="main">'
             + body
             + "</main></html>"
@@ -842,6 +931,10 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
     def may_edit(request):
         return editor_role(request.state.docs_roles)
 
+    def is_admin(request):
+        roles = getattr(request.state, "docs_roles", None)
+        return isinstance(roles, list) and any(role in ("admin", "administrator") for role in roles)
+
     def save_draft(uid, roles, only_engineering, key, payload):
         """Store a draft for review. Returns its revision ID and the document."""
         with catalog.connection(database) as db:
@@ -874,14 +967,16 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
         )
         return {"id": rid, "document": key, "approved": False}
 
-    def text_fields(title, body, *, editable):
+    def text_fields(title, body, *, editable, hint=""):
         state = "" if editable else " readonly"
+        described = ' aria-describedby="body-hint"' if hint else ""
         return (
             '<label>Title <input name="title" required' + state + ' value="'
             + html.escape(title, quote=True)
-            + '"></label><label>Document text <textarea name="body" rows="16"' + state + ">"
+            + '"></label><label>Document text <textarea name="body" rows="16"' + state + described + ">"
             + html.escape(body)
             + "</textarea></label>"
+            + ('<p class="hint" id="body-hint">' + html.escape(hint) + "</p>" if hint else "")
         )
 
     def draft_form(key, base_revision, title, body, button="Save draft"):
@@ -1085,6 +1180,36 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
         intro = "" if len(rows) == 1 else "<h1>Your unsaved changes</h1>"
         return page(title, intro + "".join(sections), signed_in=True)
 
+    @app.get("/help")
+    def help_page(request: Request):
+        signed_in = bool(request.cookies.get(SESSION))
+        return page(
+            "Help",
+            "<h1>Help</h1>"
+            "<h2>Who can see a document</h2>"
+            "<p>Every document is shared with specific Onesa accounts. You only see documents shared with you, "
+            "and search only finds those. If a link says a document is unavailable, ask its owner to share it "
+            "with your Onesa account.</p>"
+            "<h2>Signing in</h2>"
+            "<p>Sign in with your Onesa account and a code from your authenticator app. While you're working, "
+            "Internal Documents renews your sign-in in the background. After a long break you may be asked "
+            "to sign in again. Manage your password and authenticator in "
+            '<a href="' + html.escape(account_origin + "/account", quote=True) + '">your Onesa account</a>.</p>'
+            "<h2>Getting access</h2>"
+            "<p>New staff sign up with their work email. An Onesa administrator then approves access to "
+            "Internal Documents. Document owners decide who can read or edit each document.</p>"
+            "<h2>Finding documents</h2>"
+            "<p>Search looks for every word you type in titles, collections, products and document text. "
+            "Use the collection buttons to narrow the list. Bookmarks to documents keep working.</p>"
+            "<h2>Editing</h2>"
+            "<p>If you can edit a document, it shows an <strong>Edit</strong> button. Saving creates a draft. "
+            "Readers keep seeing the published version until the draft is approved. If your sign-in ends while "
+            "you're editing, your text is kept: sign in again and it's saved for you.</p>"
+            "<h2>On a shared computer</h2>"
+            "<p>Select <strong>Sign out</strong> when you're done.</p>",
+            signed_in=signed_in,
+        )
+
     @app.get("/signed-out")
     def signed_out():
         # Without the provider handoff the shared Onesa session stays active.
@@ -1121,88 +1246,171 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
         return result
 
     @app.get("/")
-    def index(request: Request, q: str = ""):
+    def index(request: Request, q: str = "", collection: str = ""):
         if not request.cookies.get(SESSION) and not request.headers.get("authorization"):
             return page(
                 "Internal Documents",
-                "<h1>Internal Documents</h1>"
-                "<p>Onesa team members with approved access can find company documents, "
-                "read revision history, and download files they have permission to use.</p>"
+                '<section class="hero"><h1>Your team’s <span class="nw">know-how</span>, on hand</h1>'
+                '<p class="lede">Designs, runbooks and policies for Onesa staff.</p>'
                 '<div class="actions"><a class="button primary" href="/sign-in">Sign in</a>'
-                '<a class="button" href="/register">Sign up</a></div>',
+                '<a class="button" href="/register">Sign up</a></div></section>'
+                '<ul class="features">'
+                + "".join(f"<li>{svg}<h2>{name}</h2><p>{line}</p></li>" for svg, name, line in FEATURES)
+                + "</ul>"
+                '<p class="hint">You’ll need a code from your authenticator app. New here? Sign up and an '
+                'administrator approves your access. <a href="/help">How access works</a></p>',
             )
         uid = web_identity(request)
         if isinstance(uid, Response):
             return uid
         q = bounded_search_query(q)
         with catalog.connection(database) as db:
-            rows = catalog.search(db, uid, q, request.state.engineering_only)
-        entries = "".join(
-            '<li><a href="'
-            + html.escape(row["bookmark"])
-            + '">'
-            + html.escape(row["title"])
-            + "</a><small>"
-            + html.escape(shelf(row))
-            + "</small></li>"
-            for row in rows
-        )
+            found = catalog.search(db, uid, q, request.state.engineering_only)
+        counts = {}
+        for row in found:
+            counts[row["collection"]] = counts.get(row["collection"], 0) + 1
+        shown = dict(counts)
+        if collection and collection not in shown:
+            # Keep a chosen collection while searching, even with no matches in it.
+            if q and len(collection) <= 64 and collection.replace("-", "").isalnum():
+                shown[collection] = 0
+            else:
+                collection = ""
+        rows = [row for row in found if not collection or row["collection"] == collection]
+
+        def address(slug, words=q):
+            query = {key: value for key, value in (("q", words), ("collection", slug)) if value}
+            return "/" + ("?" + urlencode(query) if query else "")
+
+        def entry(row, detail):
+            return (
+                '<li><a href="' + html.escape(row["bookmark"]) + '">' + html.escape(row["title"]) + "</a>"
+                "<small>" + html.escape(detail) + "</small></li>"
+            )
+
+        def updated(row):
+            return "Updated " + when(row["created"])
+
+        chips = ""
+        if len(shown) > 1:
+            choices = [("", "All", len(found))] + [
+                (slug, collection_name(slug), shown[slug])
+                for slug in sorted(shown, key=lambda slug: collection_name(slug).casefold())
+            ]
+            chips = '<nav aria-label="Collections"><ul class="chips">' + "".join(
+                '<li><a href="' + html.escape(address(slug), quote=True) + '"'
+                + (' aria-current="page"' if slug == collection else "")
+                + ">" + html.escape(name) + " <span>" + str(number) + "</span></a></li>"
+                for slug, name, number in choices
+            ) + "</ul></nav>"
+        count = str(len(rows)) + (" document" if len(rows) == 1 else " documents")
+        place = " in " + collection_name(collection) if collection else ""
+        if rows and q:
+            # Search results keep their ranking: matching titles first.
+            listing = (
+                '<p class="meta" role="status">' + count + place + (" matches “" if len(rows) == 1 else " match “") + html.escape(q)
+                + '”. <a href="' + html.escape(address(collection, ""), quote=True) + '">Clear search</a></p>'
+                '<ul class="documents">'
+                + "".join(entry(row, shelf(row) + " · " + updated(row)) for row in rows)
+                + "</ul>"
+            )
+        elif rows:
+            # Browsing: grouped by collection, then product.
+            groups = {}
+            for row in sorted(rows, key=lambda row: (
+                collection_name(row["collection"]).casefold(), row["product"].casefold(), row["title"].casefold()
+            )):
+                groups.setdefault(row["collection"], {}).setdefault(row["product"], []).append(row)
+            sections = []
+            for slug, products in groups.items():
+                level = "h2" if collection else "h3"
+                parts = "".join(
+                    "<" + level + ">" + html.escape(product) + "</" + level + '><ul class="documents">'
+                    + "".join(
+                        entry(row, row["discipline"][:1].upper() + row["discipline"][1:] + " · " + updated(row))
+                        for row in items
+                    )
+                    + "</ul>"
+                    for product, items in products.items()
+                )
+                sections.append(
+                    parts if collection else "<section><h2>" + html.escape(collection_name(slug)) + "</h2>" + parts + "</section>"
+                )
+            listing = '<p class="meta">' + count + place + " shared with you</p>" + "".join(sections)
+        elif q:
+            wider = (
+                '<a href="' + html.escape("/?" + urlencode({"q": q}), quote=True) + '">Search all collections</a> or '
+                if collection else ""
+            )
+            listing = (
+                '<p role="status">No matching documents for “' + html.escape(q) + "”" + place + ".</p>"
+                "<p>Try fewer or different words. Search looks at titles, collections, products "
+                "and document text. " + wider + '<a href="/">show all documents</a>.</p>'
+            )
+        else:
+            listing = (
+                "<p>No documents are shared with you yet.</p>"
+                "<p>Ask the document owner or your manager to share documents with your Onesa account. "
+                '<a href="/help">How access works</a></p>'
+            )
         administrator_link = (
             '<p><a href="'
             + html.escape(account_origin + "/admin?product=internal-documents", quote=True)
             + '">Manage Onesa administrators</a></p>'
-            if isinstance(request.state.docs_roles, list)
-            and any(role in ("admin", "administrator") for role in request.state.docs_roles)
+            if is_admin(request)
             else ""
         )
-        count = str(len(rows)) + (" document" if len(rows) == 1 else " documents")
-        if entries and q:
-            listing = (
-                '<p class="meta" role="status">' + count + " match “" + html.escape(q)
-                + '”. <a href="/">Clear search</a></p><ul class="documents">' + entries + "</ul>"
-            )
-        elif entries:
-            listing = (
-                '<p class="meta">' + count + ' shared with you</p><ul class="documents">' + entries + "</ul>"
-            )
-        elif q:
-            listing = (
-                '<p role="status">No matching documents for “' + html.escape(q) + "”.</p>"
-                '<p>Try fewer or different words. Search looks at titles, collections, products '
-                'and document text. <a href="/">Show all documents</a></p>'
-            )
-        else:
-            listing = (
-                "<p>No documents are shared with you yet. "
-                "Ask a document owner to give your Onesa account access.</p>"
-            )
         return page(
             "Internal Documents",
-            '<h1>Internal Documents</h1>'
+            "<h1>Documents</h1>"
             + administrator_link
-            + '<form role="search"><label>Search documents <input type="search" name="q" value="'
+            + '<form role="search">'
+            + ('<input type="hidden" name="collection" value="' + html.escape(collection, quote=True) + '">' if collection else "")
+            + '<label>Search documents <input type="search" name="q" value="'
             + html.escape(q, quote=True)
             + '"></label><button>Search</button></form>'
+            + chips
             + listing,
             signed_in=True,
+            admin=is_admin(request),
         )
 
+    def crumbs(rec, *, link_title=False):
+        trail = (
+            '<li><a href="/">Documents</a></li><li><a href="/?'
+            + html.escape(urlencode({"collection": rec["collection"]}), quote=True)
+            + '">' + html.escape(collection_name(rec["collection"])) + "</a></li>"
+        )
+        if link_title:
+            trail += '<li><a href="' + html.escape(rec["bookmark"], quote=True) + '">' + html.escape(rec["title"]) + "</a></li>"
+        else:
+            trail += "<li>" + html.escape(rec["product"]) + "</li>"
+        return '<nav class="crumbs" aria-label="Breadcrumb"><ol>' + trail + "</ol></nav>"
+
+    def edit_address(rec, start=""):
+        return "/edit/" + quote(rec["id"], safe="") + ("?start=published" if start else "")
+
+    def own_drafts(uid, rec):
+        with catalog.connection(database) as db:
+            own_draft = catalog.latest_draft(db, uid, rec["id"])
+            unsaved = db.execute(
+                """SELECT created FROM pending_drafts WHERE principal=? AND document=?
+                   AND challenge IS NULL AND expires>? ORDER BY created DESC LIMIT 1""",
+                (uid, rec["id"], clock()),
+            ).fetchone()
+        return own_draft, unsaved
+
     @app.get("/docs/{bookmark:path}")
-    def preview(request: Request, bookmark: str, draft: str = "", start: str = ""):
+    def preview(request: Request, bookmark: str, draft: str = "", start: str = "", view: str = ""):
         uid = web_identity(request)
         if isinstance(uid, Response):
             return uid
         rec = load_doc(request, uid, "/docs/" + bookmark, True)
         can_edit = rec["permission"] == "edit" and may_edit(request)
-        own_draft = unsaved = None
-        if can_edit:
-            with catalog.connection(database) as db:
-                own_draft = catalog.latest_draft(db, uid, rec["id"])
-                unsaved = db.execute(
-                    """SELECT created FROM pending_drafts WHERE principal=? AND document=?
-                       AND challenge IS NULL AND expires>? ORDER BY created DESC LIMIT 1""",
-                    (uid, rec["id"], clock()),
-                ).fetchone()
+        if can_edit and start == "published":
+            # Older links to restart a draft now open the editor.
+            return RedirectResponse(edit_address(rec, start), 303)
+        own_draft, unsaved = own_drafts(uid, rec) if can_edit else (None, None)
         history = "".join(
             "<li>Revision " + html.escape(revision["id"])
             + (" (current)" if revision["id"] == rec["revision"] else "")
@@ -1225,80 +1433,124 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
             + links + "</ul></section>"
             if links else ""
         )
-        provenance = (
-            (
-                '<p><a rel="noreferrer" href="'
-                + html.escape(rec["source"], quote=True)
-                + '">View the approved source</a></p>'
+        rendered, outline, form = render.document(rec["source"], rec["body"], rec["title"])
+        plain = view == "text" and form == "markdown"
+        if plain:
+            rendered, outline = '<div class="prose"><pre class="text">' + html.escape(rec["body"]) + "</pre></div>", []
+        views = []
+        if form == "markdown":
+            views.append(
+                '<a href="' + html.escape(rec["bookmark"], quote=True) + '">View formatted</a>'
+                if plain else
+                '<a href="' + html.escape(rec["bookmark"] + "?view=text", quote=True) + '">View plain text</a>'
             )
-            if rec["source"]
-            else ""
-        )
+        if rec["source"]:
+            views.append(
+                '<a rel="noreferrer" href="' + html.escape(rec["source"], quote=True) + '">View the approved source</a>'
+            )
+        toc = ""
+        if len(outline) >= 3:
+            toc = (
+                '<nav class="toc" aria-label="On this page"><p>On this page</p><ol>'
+                + "".join(
+                    '<li><a href="#' + html.escape(slug, quote=True) + '">' + html.escape(text) + "</a></li>"
+                    for slug, text in outline
+                )
+                + "</ol></nav>"
+            )
         notices = ""
         if can_edit and draft == "saved" and own_draft:
             notices += (
                 '<div class="notice success" role="status"><p><strong>Draft saved.</strong> '
-                "Readers keep seeing the published version until your draft is approved.</p></div>"
+                "Readers keep seeing the published version until your draft is approved. "
+                '<a href="' + html.escape(edit_address(rec), quote=True) + '">Continue editing</a></p></div>'
+            )
+        elif own_draft:
+            notices += (
+                '<div class="notice"><p>Your draft saved ' + html.escape(when(own_draft["created"], with_time=True))
+                + ' is waiting for approval. <a href="' + html.escape(edit_address(rec), quote=True)
+                + '">Continue editing</a></p></div>'
             )
         if unsaved:
             notices += (
                 '<div class="notice warning"><p>You have changes to this document that weren\'t saved. '
                 '<a href="/drafts/recovered">Review your unsaved changes</a></p></div>'
             )
-        editor = ""
-        if can_edit:
-            continuing = own_draft and start != "published"
-            source = own_draft if continuing else rec
-            draft_note = ""
-            if continuing:
-                draft_note = (
-                    '<div class="notice"><p>You\'re continuing your draft saved '
-                    + html.escape(when(own_draft["created"], with_time=True))
-                    + '. <a href="?start=published#edit">Start again from the published version</a></p>'
-                )
-                saved_at, published_at = parse_time(own_draft["created"]), parse_time(rec["created"])
-                if saved_at and published_at and saved_at < published_at:
-                    draft_note += (
-                        "<p>A newer version was published after you saved this draft. "
-                        "Check the published text above before you save.</p>"
-                    )
-                draft_note += "</div>"
-            editor = (
-                '<section class="editor" aria-labelledby="edit"><h2 id="edit">Edit a draft</h2>'
-                + draft_note
-                + '<form method="post" action="/edit/'
-                + quote(rec["id"], safe="")
-                + '"><input type="hidden" name="base_revision" value="'
-                + html.escape(rec["revision"], quote=True)
-                + '">'
-                + text_fields(source["title"], source["body"], editable=True)
-                + '<p class="hint">Readers keep seeing the published version until your draft is approved.</p>'
-                '<button class="primary">Save draft</button></form></section>'
-            )
+        edit = (
+            '<a class="button" href="' + html.escape(edit_address(rec), quote=True) + '">Edit</a>'
+            if can_edit else ""
+        )
+        discipline = rec["discipline"][:1].upper() + rec["discipline"][1:]
         return page(
             rec["title"],
-            "<article><p class=\"meta\">"
-            + html.escape(shelf(rec))
-            + "</p><h1>"
-            + html.escape(rec["title"])
-            + "</h1><p class=\"meta\">Updated "
-            + html.escape(when(rec["created"]))
-            + " · Revision "
-            + html.escape(rec["revision"])
-            + "</p>"
+            crumbs(rec)
+            + '<div class="heading"><div><h1 id="title">' + html.escape(rec["title"]) + "</h1>"
+            + '<p class="meta">' + html.escape(discipline) + " · Updated " + html.escape(when(rec["created"]))
+            + " · Revision " + html.escape(rec["revision"]) + "</p></div>" + edit + "</div>"
             + notices
-            + "<pre>"
-            + html.escape(rec["body"])
-            + "</pre>"
+            + '<div class="reading' + (" with-toc" if toc else "") + '">' + toc
+            + '<article class="doc" aria-labelledby="title">' + rendered + "</article></div>"
             + files
-            + provenance
+            + '<section class="about" aria-labelledby="about"><h2 id="about">About this document</h2>'
+            + ('<p class="meta">' + " · ".join(views) + "</p>" if views else "")
             + "<details><summary>Approved revision history ("
             + str(len(rec["revisions"]))
             + ")</summary><ol>"
             + history
-            + "</ol></details></article>"
-            + editor,
+            + "</ol></details></section>",
             signed_in=True,
+            admin=is_admin(request),
+        )
+
+    @app.get("/edit/{key}")
+    def edit_page(request: Request, key: str, start: str = ""):
+        uid = web_identity(request)
+        if isinstance(uid, Response):
+            return uid
+        rec = load_doc(request, uid, key)
+        if not (rec["permission"] == "edit" and may_edit(request)):
+            raise HTTPException(403, "Document editor required")
+        own_draft, unsaved = own_drafts(uid, rec)
+        continuing = own_draft and start != "published"
+        source = own_draft if continuing else rec
+        notes = ""
+        if continuing:
+            notes = (
+                '<div class="notice"><p>You\'re continuing your draft saved '
+                + html.escape(when(own_draft["created"], with_time=True))
+                + '. <a href="' + html.escape(edit_address(rec, "published"), quote=True)
+                + '">Start again from the published version</a></p>'
+            )
+            saved_at, published_at = parse_time(own_draft["created"]), parse_time(rec["created"])
+            if saved_at and published_at and saved_at < published_at:
+                notes += (
+                    "<p>A newer version was published after you saved this draft. "
+                    '<a target="_blank" rel="noopener" href="' + html.escape(rec["bookmark"], quote=True)
+                    + '">Check the published text in a new tab</a> before you save.</p>'
+                )
+            notes += "</div>"
+        if unsaved:
+            notes += (
+                '<div class="notice warning"><p>You have changes to this document that weren\'t saved. '
+                '<a href="/drafts/recovered">Review your unsaved changes</a></p></div>'
+            )
+        markdown_hint = (
+            "Formatting uses Markdown: # Heading, **bold**, - list item, [link text](https://…)."
+            if render.kind(rec["source"], rec["body"]) == "markdown" else ""
+        )
+        return page(
+            "Edit " + rec["title"],
+            crumbs(rec, link_title=True)
+            + "<h1>Edit “" + html.escape(rec["title"]) + "”</h1>"
+            + notes
+            + '<form class="edit" method="post" action="/edit/' + quote(rec["id"], safe="") + '">'
+            + '<input type="hidden" name="base_revision" value="' + html.escape(rec["revision"], quote=True) + '">'
+            + text_fields(source["title"], source["body"], editable=True, hint=markdown_hint)
+            + '<p class="hint">Saving creates a draft. Readers keep seeing the published version until your draft is approved.</p>'
+            + '<div class="actions"><button class="primary">Save draft</button>'
+            + '<a class="button" href="' + html.escape(rec["bookmark"], quote=True) + '">Cancel</a></div></form>',
+            signed_in=True,
+            admin=is_admin(request),
         )
 
     return app
