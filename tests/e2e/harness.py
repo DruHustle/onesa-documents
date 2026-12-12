@@ -60,6 +60,9 @@ USERS = {
     "pending": ("55555555-5555-4555-8555-555555555555", ["viewer"], [], "Waiting for Internal Documents approval"),
 }
 READER, EDITOR, ADMIN = (USERS[name][0] for name in ("reader", "editor", "admin"))
+# Synthetic display names; the addresses use the reserved example.test domain.
+NAMES = {"reader": "Rita Reader", "editor": "Eddie Editor", "admin": "Ada Admin",
+         "newcomer": "Nico Newcomer", "pending": "Pat Pending"}
 
 OVERVIEW = """# Smart Farmer system overview
 
@@ -380,7 +383,10 @@ def build(directory):
         base = {"iss": IDP + "/", "sub": "fixture|" + name, "iat": now, "exp": now + ttl}
         return {
             "access_token": sign({**base, "aud": AUDIENCE, UID: uid, ROLES: roles, PRODUCTS: products}),
-            "id_token": sign({**base, "aud": CLIENT, "nonce": nonce}),
+            "id_token": sign({
+                **base, "aud": CLIENT, "nonce": nonce,
+                "name": NAMES[name], "email": name + "@example.test", "email_verified": True,
+            }),
         }
 
     docs = create(

@@ -1,4 +1,5 @@
 import base64
+import difflib
 import hashlib
 import html
 import json
@@ -9,7 +10,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import jwt
@@ -79,6 +80,7 @@ STYLE = (
     "textarea{min-height:12rem;resize:vertical}"
     ".edit textarea{min-height:60vh;font:.9375rem/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}"
     ".skip{position:absolute;left:-999px;top:.5rem;z-index:1;background:var(--card);padding:.5rem 1rem}"
+    ".skip-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}"
     ".skip:focus{left:1rem}"
     ".notice{border:1px solid var(--line);border-left:4px solid var(--accent);background:var(--card);"
     "border-radius:.5rem;padding:.75rem 1rem;margin:1rem 0}"
@@ -134,6 +136,16 @@ STYLE = (
     ".source{margin:0}.source figcaption{color:var(--muted);font-size:.9375rem;margin-bottom:.5rem}"
     ".source pre{margin:0;padding:1rem}"
     ".about{margin-top:2rem}"
+    # Sharing and review.
+    ".people{list-style:none;padding:0;margin:.5rem 0 1rem}.people li{display:flex;flex-wrap:wrap;align-items:center;"
+    "gap:.25rem 1rem;padding:.5rem 0;border-bottom:1px solid var(--line);margin:0}.people li>span{flex:1 1 12rem}"
+    ".people form{margin:0}.link-button{background:none;border:0;padding:0;color:var(--accent);"
+    "text-decoration:underline;cursor:pointer}.share{display:flex;flex-wrap:wrap;align-items:end;gap:.75rem}"
+    ".share label{flex:1 1 16rem;margin:0}select{font:inherit;padding:.5rem;border:1px solid var(--field);"
+    "border-radius:.5rem;background:var(--card);color:var(--fg)}"
+    ".diff{font:.875rem/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;"
+    "overflow-wrap:anywhere;background:var(--card)}.diff .add{display:block;background:color-mix(in srgb,var(--ok) 14%,transparent)}"
+    ".diff .del{display:block;background:color-mix(in srgb,var(--warn) 16%,transparent)}.diff .gap{display:block;color:var(--muted)}"
     # Landing: a short hero, then one icon card per thing people come here to do.
     ".hero{max-width:44rem;margin:1rem 0 2rem}.hero h1{font-size:clamp(2rem,7vw,3rem);margin-bottom:.5rem}"
     ".lede{font-size:1.125rem;color:var(--muted);margin:0}.nw{white-space:nowrap}"
@@ -249,15 +261,25 @@ def shelf(record):
     )
 
 
-def person(author, uid):
-    return "you" if author == uid else "Onesa user " + author[:8]
+def person(author, uid, known=None):
+    """A readable name: you, a colleague who has signed in, or an imported author."""
+    if author == uid:
+        return "you"
+    if known and author in known:
+        return known[author]
+    try:
+        UUID(author)
+    except (TypeError, ValueError, AttributeError):
+        # Imported documents carry their original author's name.
+        return author
+    return "Onesa user " + author[:8]
 
 
 # Single pages that sign-in may return to. The recovery page keeps an
 # editor's unsaved text for an hour, far longer than a 5-minute session.
-RETURN_PAGES = ("/", "/drafts/recovered")
+RETURN_PAGES = ("/", "/drafts/recovered", "/review")
 # Signed-in page areas besides bookmarks: the draft editor for one document.
-RETURN_AREAS = ("/docs/", "/edit/")
+RETURN_AREAS = ("/docs/", "/edit/", "/review/")
 
 
 def safe_destination(value):
@@ -323,6 +345,8 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
 
     def page(title, body, *, signed_in=False, admin=False):
         links = '<a href="/help">Help</a>'
+        if admin:
+            links += '<a href="/review">Review drafts</a>'
         if signed_in:
             links += '<a href="' + html.escape(account_origin + "/account", quote=True) + '">Your account</a>'
         if admin and environment == "production":
@@ -373,6 +397,8 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
             )
             # Home would only show this page again; offer to switch accounts.
             actions = SIGN_OUT if signed_in else ""
+        elif status == 403 and detail == "Administrator required":
+            title, message = "Reviewing not available", "Only Onesa administrators review drafts."
         elif status == 403 and detail == "Document editor required":
             title, message = "Editing not available", "You can read this document, but your account can't edit it."
         elif status == 403:
@@ -702,7 +728,7 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
             "client_id": client,
             "response_type": "code",
             "redirect_uri": origin + "/callback",
-            "scope": "openid",
+            "scope": "openid profile email",
             "audience": audience,
             "state": state,
             "nonce": nonce,
@@ -825,11 +851,19 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
         except (KeyError, ValueError, httpx.HTTPError, jwt.PyJWTError, KeysUnavailable):
             return sign_in_problem("Retry sign-in", "Sign-in could not finish.", 503)
         session = secrets.token_urlsafe(48)
+        name = profile.get("name") if isinstance(profile.get("name"), str) else ""
+        email = profile.get("email") if isinstance(profile.get("email"), str) else ""
+        # Only a verified address can be used to share documents.
+        email = email.strip().lower()[:320] if profile.get("email_verified") is True else ""
+        name = "" if name.strip().lower() == email else name.strip()[:200]
+        roles = access.get("https://onesa.eu/claims/roles", [])
+        admin = isinstance(roles, list) and any(r in ("admin", "administrator") for r in roles)
         with catalog.connection(database) as db:
             db.execute(
                 "INSERT INTO sessions VALUES(?,?,?)",
                 (hash_value(session), tokens["access_token"], access["exp"]),
             )
+            catalog.remember_person(db, uid, name, email, admin)
             pending = db.execute(
                 "SELECT * FROM pending_drafts WHERE challenge=? AND expires>?",
                 (hash_value(state), clock()),
@@ -1180,9 +1214,33 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
         intro = "" if len(rows) == 1 else "<h1>Your unsaved changes</h1>"
         return page(title, intro + "".join(sections), signed_in=True)
 
+    def administrator_contacts():
+        """Signed-in staff can reach the administrators who use Internal Documents."""
+        with catalog.connection(database) as db:
+            people = catalog.administrators(db)[:5]
+        if not people:
+            return ""
+        return (
+            '<p class="contacts">Onesa administrators: '
+            + ", ".join(
+                '<a href="mailto:' + html.escape(row["email"], quote=True) + '">'
+                + html.escape(row["name"] or row["email"]) + "</a>"
+                for row in people
+            )
+            + "</p>"
+        )
+
+    def signed_in_person(request):
+        try:
+            return identity(request)
+        except HTTPException:
+            return None
+
     @app.get("/help")
     def help_page(request: Request):
         signed_in = bool(request.cookies.get(SESSION))
+        # Contact details are for colleagues only, never on the public page.
+        contacts = administrator_contacts() if signed_in and signed_in_person(request) else ""
         return page(
             "Help",
             "<h1>Help</h1>"
@@ -1197,14 +1255,20 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
             '<a href="' + html.escape(account_origin + "/account", quote=True) + '">your Onesa account</a>.</p>'
             "<h2>Getting access</h2>"
             "<p>New staff sign up with their work email. An Onesa administrator then approves access to "
-            "Internal Documents. Document owners decide who can read or edit each document.</p>"
+            "Internal Documents. To read a document, ask one of its editors or an Onesa administrator "
+            "to share it with you.</p>"
+            + contacts
+            + "<h2>Sharing</h2>"
+            "<p>Editors share a document from the <strong>Sharing</strong> section at the end of it. "
+            "Enter a colleague's work email. They need to have signed in to Internal Documents once.</p>"
             "<h2>Finding documents</h2>"
             "<p>Search looks for every word you type in titles, collections, products and document text. "
             "Use the collection buttons to narrow the list. Bookmarks to documents keep working.</p>"
             "<h2>Editing</h2>"
             "<p>If you can edit a document, it shows an <strong>Edit</strong> button. Saving creates a draft. "
-            "Readers keep seeing the published version until the draft is approved. If your sign-in ends while "
-            "you're editing, your text is kept: sign in again and it's saved for you.</p>"
+            "An Onesa administrator reviews it, then publishes it or returns it to you with a note. Readers "
+            "keep seeing the published version until then. If your sign-in ends while you're editing, your "
+            "text is kept: sign in again and it's saved for you.</p>"
             "<h2>On a shared computer</h2>"
             "<p>Select <strong>Sign out</strong> when you're done.</p>",
             signed_in=signed_in,
@@ -1350,8 +1414,9 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
         else:
             listing = (
                 "<p>No documents are shared with you yet.</p>"
-                "<p>Ask the document owner or your manager to share documents with your Onesa account. "
+                "<p>Ask a document's editor or an Onesa administrator to share documents with you. "
                 '<a href="/help">How access works</a></p>'
+                + administrator_contacts()
             )
         administrator_link = (
             '<p><a href="'
@@ -1401,7 +1466,9 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
         return own_draft, unsaved
 
     @app.get("/docs/{bookmark:path}")
-    def preview(request: Request, bookmark: str, draft: str = "", start: str = "", view: str = ""):
+    def preview(
+        request: Request, bookmark: str, draft: str = "", start: str = "", view: str = "", share: str = ""
+    ):
         uid = web_identity(request)
         if isinstance(uid, Response):
             return uid
@@ -1411,11 +1478,19 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
             # Older links to restart a draft now open the editor.
             return RedirectResponse(edit_address(rec, start), 303)
         own_draft, unsaved = own_drafts(uid, rec) if can_edit else (None, None)
+        admin = is_admin(request)
+        can_share = can_edit or admin
+        with catalog.connection(database) as db:
+            known = catalog.names(
+                db, [r["author"] for r in rec["revisions"]] + [own_draft["reviewer"] if own_draft else None]
+            )
+            waiting = catalog.review_queue(db, uid, request.state.engineering_only, rec["id"]) if admin else []
+            sharing_people = catalog.access_list(db, rec["id"]) if can_share else []
         history = "".join(
             "<li>Revision " + html.escape(revision["id"])
             + (" (current)" if revision["id"] == rec["revision"] else "")
             + "<small>" + html.escape(when(revision["created"], with_time=True)) + " · by "
-            + html.escape(person(revision["author"], uid)) + "</small></li>"
+            + html.escape(person(revision["author"], uid, known)) + "</small></li>"
             for revision in rec["revisions"]
         )
         links = "".join(
@@ -1465,11 +1540,30 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
                 "Readers keep seeing the published version until your draft is approved. "
                 '<a href="' + html.escape(edit_address(rec), quote=True) + '">Continue editing</a></p></div>'
             )
+        elif own_draft and own_draft["decision"] == "returned":
+            note = own_draft["note"].strip()
+            notices += (
+                '<div class="notice warning"><p>Your draft saved ' + html.escape(when(own_draft["created"], with_time=True))
+                + " was returned by " + html.escape(person(own_draft["reviewer"], uid, known))
+                + (": “" + html.escape(note) + "”" if note else ".")
+                + ' <a href="' + html.escape(edit_address(rec), quote=True) + '">Continue editing</a></p></div>'
+            )
         elif own_draft:
             notices += (
                 '<div class="notice"><p>Your draft saved ' + html.escape(when(own_draft["created"], with_time=True))
                 + ' is waiting for approval. <a href="' + html.escape(edit_address(rec), quote=True)
                 + '">Continue editing</a></p></div>'
+            )
+        if waiting:
+            target = (
+                "/review/" + quote(rec["id"], safe="") + "/" + quote(waiting[0]["id"], safe="")
+                if len(waiting) == 1 else "/review"
+            )
+            count = "1 draft" if len(waiting) == 1 else str(len(waiting)) + " drafts"
+            notices += (
+                '<div class="notice"><p>' + count + " of this document "
+                + ("is" if len(waiting) == 1 else "are") + ' waiting for review. <a href="'
+                + html.escape(target, quote=True) + '">Review</a></p></div>'
             )
         if unsaved:
             notices += (
@@ -1497,10 +1591,272 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
             + str(len(rec["revisions"]))
             + ")</summary><ol>"
             + history
-            + "</ol></details></section>",
+            + "</ol></details></section>"
+            + (sharing(rec, uid, admin, sharing_people, share) if can_share else ""),
             signed_in=True,
-            admin=is_admin(request),
+            admin=admin,
         )
+
+    SHARE_NOTES = {
+        "added": ("success", "Shared. They can now find it in Internal Documents."),
+        "removed": ("success", "Access removed."),
+        "unknown": ("warning", "No one with that email has signed in to Internal Documents yet. "
+                    "Ask them to sign in once, then share again."),
+        "ambiguous": ("warning", "More than one Onesa account uses that email. Ask an Onesa administrator to share it."),
+        "self": ("warning", "You already have access."),
+        "editor": ("warning", "They can already edit this document."),
+        "forbidden": ("warning", "Only an Onesa administrator can change an editor's access."),
+    }
+
+    def sharing(rec, uid, admin, people, note=""):
+        """Who can open this document, and a way to add a colleague."""
+        def label(row):
+            if row["principal"] == uid:
+                return "You"
+            return row["name"] or row["email"] or "Onesa user " + row["principal"][:8]
+
+        def removable(row):
+            return row["principal"] != uid and (admin or row["permission"] == "read")
+
+        action = "/share/" + quote(rec["id"], safe="")
+        rows = "".join(
+            "<li><span>" + html.escape(label(row))
+            + ("<small>" + html.escape(row["email"]) + "</small>" if row["email"] and row["name"] else "")
+            + "</span><span class=\"meta\">" + ("Can edit" if row["permission"] == "edit" else "Can read") + "</span>"
+            + (
+                '<form method="post" action="' + action + '/remove"><input type="hidden" name="principal" value="'
+                + html.escape(row["principal"], quote=True) + '"><button class="link-button">Remove<span class="skip-label"> '
+                + html.escape(label(row)) + "</span></button></form>"
+                if removable(row) else ""
+            )
+            + "</li>"
+            for row in people
+        )
+        level, message = SHARE_NOTES.get(note, ("", ""))
+        status = (
+            '<div class="notice ' + level + '" role="status"><p>' + html.escape(message) + "</p></div>"
+            if message else ""
+        )
+        choice = (
+            '<label>Access <select name="permission"><option value="read">Can read</option>'
+            '<option value="edit">Can edit</option></select></label>'
+            if admin else ""
+        )
+        return (
+            '<section class="about" aria-labelledby="sharing"><h2 id="sharing">Sharing</h2>' + status
+            + '<ul class="people">' + rows + "</ul>"
+            + '<form class="share" method="post" action="' + action + '">'
+            '<label>Colleague\'s work email <input type="email" name="email" required autocomplete="off" '
+            'aria-describedby="share-hint"></label>' + choice + "<button>Share</button></form>"
+            '<p class="hint" id="share-hint">They need to have signed in to Internal Documents once.</p></section>'
+        )
+
+    async def read_form(request, fields, limit=20_000):
+        """A small same-origin form post, parsed strictly."""
+        if request.headers.get("origin") != origin:
+            raise HTTPException(403, "Invalid Origin")
+        if (
+            request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+            != "application/x-www-form-urlencoded"
+        ):
+            raise HTTPException(415, "Expected form data")
+        chunks = bytearray()
+        async for chunk in request.stream():
+            if len(chunks) + len(chunk) > limit:
+                raise HTTPException(413, "Form too large")
+            chunks.extend(chunk)
+        try:
+            form = parse_qs(
+                chunks.decode("utf-8"), max_num_fields=len(fields), keep_blank_values=True,
+                strict_parsing=bool(chunks), errors="strict",
+            )
+        except ValueError:
+            raise HTTPException(422, "Invalid form")
+        if set(form) - set(fields) or any(len(v) != 1 for v in form.values()):
+            raise HTTPException(422, "Invalid form")
+        return {k: form[k][0] if k in form else "" for k in fields}
+
+    def back_to_sharing(rec, note):
+        return RedirectResponse(rec["bookmark"] + "?share=" + note + "#sharing", 303)
+
+    def sharer(request, uid, key):
+        rec = load_doc(request, uid, key)
+        admin = is_admin(request)
+        if not (admin or (rec["permission"] == "edit" and may_edit(request))):
+            raise HTTPException(403, "Document editor required")
+        return rec, admin
+
+    @app.post("/share/{key}")
+    async def share_document(request: Request, key: str):
+        form = await read_form(request, ("email", "permission"))
+        uid = identity(request)
+        rec, admin = sharer(request, uid, key)
+        email = form["email"].strip()
+        if not email or len(email) > 320 or "@" not in email:
+            raise HTTPException(422, "Enter a colleague's work email")
+        permission = "edit" if admin and form["permission"] == "edit" else "read"
+        with catalog.connection(database) as db:
+            db.execute("BEGIN IMMEDIATE")
+            # Never merge accounts by email: the address must name exactly one person.
+            matches = catalog.people_with_email(db, email)
+            if not matches:
+                return back_to_sharing(rec, "unknown")
+            if len(matches) > 1:
+                return back_to_sharing(rec, "ambiguous")
+            target = matches[0]["id"]
+            if target == uid:
+                return back_to_sharing(rec, "self")
+            existing = catalog.permission_of(db, rec["id"], target)
+            if existing == "edit" and not admin:
+                return back_to_sharing(rec, "editor")
+            catalog.set_grant(db, rec["id"], target, permission)
+        return back_to_sharing(rec, "added")
+
+    @app.post("/share/{key}/remove")
+    async def unshare_document(request: Request, key: str):
+        form = await read_form(request, ("principal",))
+        uid = identity(request)
+        rec, admin = sharer(request, uid, key)
+        target = form["principal"]
+        with catalog.connection(database) as db:
+            db.execute("BEGIN IMMEDIATE")
+            existing = catalog.permission_of(db, rec["id"], target)
+            if existing is None or target == uid:
+                return back_to_sharing(rec, "removed" if existing is None else "self")
+            if existing == "edit" and not admin:
+                return back_to_sharing(rec, "forbidden")
+            catalog.remove_grant(db, rec["id"], target)
+        return back_to_sharing(rec, "removed")
+
+    def reviewer(request):
+        uid = web_identity(request)
+        if isinstance(uid, Response):
+            return uid
+        if not is_admin(request):
+            raise HTTPException(403, "Administrator required")
+        return uid
+
+    REVIEW_NOTES = {
+        "published": ("success", "Published. Readers now see the new version."),
+        "returned": ("success", "Returned to the editor with your note."),
+        "gone": ("warning", "That draft was already reviewed or replaced by a newer draft."),
+        "changed": ("warning", "The published version changed while you were reviewing. Review the draft again."),
+    }
+
+    @app.get("/review")
+    def review_list(request: Request, done: str = ""):
+        uid = reviewer(request)
+        if isinstance(uid, Response):
+            return uid
+        with catalog.connection(database) as db:
+            drafts = catalog.review_queue(db, uid, request.state.engineering_only)
+            known = catalog.names(db, [d["author"] for d in drafts])
+        level, message = REVIEW_NOTES.get(done, ("", ""))
+        status = (
+            '<div class="notice ' + level + '" role="status"><p>' + html.escape(message) + "</p></div>"
+            if message else ""
+        )
+        if drafts:
+            listing = '<ul class="documents">' + "".join(
+                '<li><a href="/review/' + quote(d["document"], safe="") + "/" + quote(d["id"], safe="") + '">'
+                + html.escape(d["title"]) + "</a><small>By " + html.escape(person(d["author"], uid, known))
+                + " · saved " + html.escape(when(d["created"], with_time=True)) + " · "
+                + html.escape(collection_name(d["collection"]) + " · " + d["product"]) + "</small></li>"
+                for d in drafts
+            ) + "</ul>"
+        else:
+            listing = "<p>No drafts are waiting for review.</p>"
+        return page(
+            "Drafts to review",
+            "<h1>Drafts to review</h1>" + status
+            + '<p class="hint">Drafts of documents you can open. Publishing replaces what readers see.</p>'
+            + listing,
+            signed_in=True,
+            admin=True,
+        )
+
+    def changes(old, new):
+        lines = list(difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm="", n=2))[2:]
+        out = []
+        for line in lines:
+            if line.startswith("@@"):
+                out.append('<span class="gap">…</span>')
+            elif line.startswith("+"):
+                out.append('<span class="add">+ ' + html.escape(line[1:]) + "</span>")
+            elif line.startswith("-"):
+                out.append('<span class="del">− ' + html.escape(line[1:]) + "</span>")
+            else:
+                out.append("  " + html.escape(line[1:]) + "\n")
+        return "".join(out)
+
+    @app.get("/review/{key}/{revision}")
+    def review_draft(request: Request, key: str, revision: str):
+        uid = reviewer(request)
+        if isinstance(uid, Response):
+            return uid
+        with catalog.connection(database) as db:
+            d = catalog.queued_draft(db, uid, key, revision, request.state.engineering_only)
+            known = catalog.names(db, [d["author"]]) if d else {}
+        if not d:
+            return RedirectResponse("/review?done=gone", 303)
+        rendered, _, _ = render.document(d["source"], d["body"], d["title"])
+        diff = changes(d["current_body"], d["body"])
+        stale = (
+            '<div class="notice warning"><p>The published version changed after this draft was written. '
+            "Check the changes before publishing.</p></div>"
+            if (parse_time(d["current_created"]) or 0) and parse_time(d["created"])
+            and parse_time(d["current_created"]) > parse_time(d["created"]) else ""
+        )
+        retitled = (
+            '<p class="meta">Title: ' + html.escape(d["current_title"]) + " → " + html.escape(d["title"]) + "</p>"
+            if d["current_title"] != d["title"] else ""
+        )
+        action = "/review/" + quote(key, safe="") + "/" + quote(revision, safe="")
+        return page(
+            "Review " + d["title"],
+            '<nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="/review">Drafts to review</a></li>'
+            "<li>" + html.escape(d["title"]) + "</li></ol></nav>"
+            + "<h1>Review “" + html.escape(d["title"]) + "”</h1>"
+            + '<p class="meta">By ' + html.escape(person(d["author"], uid, known)) + " · saved "
+            + html.escape(when(d["created"], with_time=True)) + ' · <a href="' + html.escape(d["bookmark"], quote=True)
+            + '">Published version</a></p>'
+            + stale + retitled
+            + '<h2 id="changes">Changes</h2>'
+            + ('<pre class="diff" aria-labelledby="changes">' + diff + "</pre>" if diff else "<p>No text changes.</p>")
+            + "<details><summary>Draft as readers will see it</summary>"
+            + '<article class="doc">' + rendered + "</article></details>"
+            + '<div class="actions"><form method="post" action="' + action + '">'
+            '<input type="hidden" name="decision" value="publish"><input type="hidden" name="note" value="">'
+            '<button class="primary">Publish this draft</button></form></div>'
+            + '<form method="post" action="' + action + '"><input type="hidden" name="decision" value="return">'
+            '<label>Note for the editor <textarea name="note" rows="3" maxlength="2000"></textarea></label>'
+            "<button>Return to editor</button></form>",
+            signed_in=True,
+            admin=True,
+        )
+
+    @app.post("/review/{key}/{revision}")
+    async def decide_draft(request: Request, key: str, revision: str):
+        form = await read_form(request, ("decision", "note"))
+        uid = identity(request)
+        if not is_admin(request):
+            raise HTTPException(403, "Administrator required")
+        if form["decision"] not in ("publish", "return") or len(form["note"]) > 2000:
+            raise HTTPException(422, "Invalid review")
+        with catalog.connection(database) as db:
+            db.execute("BEGIN IMMEDIATE")
+            d = catalog.queued_draft(db, uid, key, revision, request.state.engineering_only)
+            if not d:
+                return RedirectResponse("/review?done=gone", 303)
+            if form["decision"] == "return":
+                catalog.record_review(db, key, revision, uid, "returned", form["note"].strip())
+                return RedirectResponse("/review?done=returned", 303)
+            try:
+                catalog.publish(db, key, revision, uid, d["current"])
+            except ValueError:
+                db.rollback()
+                return RedirectResponse("/review?done=changed", 303)
+        return RedirectResponse("/review?done=published", 303)
 
     @app.get("/edit/{key}")
     def edit_page(request: Request, key: str, start: str = ""):
@@ -1521,6 +1877,8 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
                 + '. <a href="' + html.escape(edit_address(rec, "published"), quote=True)
                 + '">Start again from the published version</a></p>'
             )
+            if own_draft["decision"] == "returned" and own_draft["note"].strip():
+                notes += "<p>Reviewer's note: “" + html.escape(own_draft["note"].strip()) + "”</p>"
             saved_at, published_at = parse_time(own_draft["created"]), parse_time(rec["created"])
             if saved_at and published_at and saved_at < published_at:
                 notes += (

@@ -7,7 +7,7 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
-from uuid import UUID
+from uuid import UUID, uuid4
 
 SCHEMA = """
 PRAGMA foreign_keys=ON;
@@ -27,6 +27,13 @@ CREATE TABLE IF NOT EXISTS attachments(
  id TEXT PRIMARY KEY, document TEXT NOT NULL, revision TEXT NOT NULL, name TEXT NOT NULL,
  digest TEXT NOT NULL REFERENCES objects, FOREIGN KEY(document,revision) REFERENCES revisions);
 CREATE TABLE IF NOT EXISTS imports(digest TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS people(
+ id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, admin INTEGER NOT NULL, seen TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS people_email ON people(email);
+CREATE TABLE IF NOT EXISTS reviews(
+ document TEXT NOT NULL, revision TEXT NOT NULL, reviewer TEXT NOT NULL,
+ decision TEXT NOT NULL CHECK(decision IN ('published','returned')), note TEXT NOT NULL, decided TEXT NOT NULL,
+ PRIMARY KEY(document,revision), FOREIGN KEY(document,revision) REFERENCES revisions);
 """
 
 # Readiness must validate the schema used by every production query, not merely
@@ -40,6 +47,8 @@ REQUIRED_COLUMNS = {
     "objects": {"digest", "bytes"},
     "attachments": {"id", "document", "revision", "name", "digest"},
     "imports": {"digest"},
+    "people": {"id", "name", "email", "admin", "seen"},
+    "reviews": {"document", "revision", "reviewer", "decision", "note", "decided"},
     "challenges": {"state", "binding", "verifier", "nonce", "destination", "expires"},
     "sessions": {"id", "access_token", "expires"},
     "registration_returns": {"binding", "destination", "expires"},
@@ -280,14 +289,20 @@ def search(db, uid, query, engineering_only=False):
 
 
 def latest_draft(db, uid, document_id):
-    """The newest unpublished draft this person wrote for one document."""
+    """This person's newest draft of one document, unless it was published.
+
+    A returned draft stays theirs to continue, with the reviewer's note.
+    """
     row = db.execute(
-        """SELECT id,title,body,created FROM revisions
-           WHERE document=? AND author=? AND approved=0
-           ORDER BY julianday(created) DESC, rowid DESC LIMIT 1""",
+        """SELECT r.id,r.title,r.body,r.created,r.approved,v.decision,v.note,v.reviewer,v.decided
+           FROM revisions r LEFT JOIN reviews v ON v.document=r.document AND v.revision=r.id
+           WHERE r.document=? AND r.author=?
+           ORDER BY julianday(r.created) DESC, r.rowid DESC LIMIT 1""",
         (document_id, uid),
     ).fetchone()
-    return dict(row) if row else None
+    if not row or row["approved"]:
+        return None
+    return dict(row)
 
 
 def document(db, uid, key, bookmark=False, engineering_only=False):
@@ -326,9 +341,153 @@ def document(db, uid, key, bookmark=False, engineering_only=False):
 
 
 def attachment(db, uid, key, engineering_only=False):
+    # The file must still be part of the current published revision. An
+    # address from an earlier revision keeps working while the file is unchanged.
     return db.execute(
         """SELECT a.name,o.bytes FROM attachments a JOIN objects o ON a.digest=o.digest
-        JOIN revisions r ON a.document=r.document AND a.revision=r.id AND r.approved=1
-        JOIN documents d ON d.id=a.document AND d.current=a.revision JOIN grants g ON g.document=a.document AND g.permission IN ('read','edit') WHERE g.principal=? AND (?=0 OR d.collection='engineering') AND a.id=?""",
+        JOIN documents d ON d.id=a.document
+        JOIN revisions r ON r.document=d.id AND r.id=d.current AND r.approved=1
+        JOIN attachments c ON c.document=d.id AND c.revision=d.current AND c.digest=a.digest AND c.name=a.name
+        JOIN grants g ON g.document=a.document AND g.permission IN ('read','edit')
+        WHERE g.principal=? AND (?=0 OR d.collection='engineering') AND a.id=? LIMIT 1""",
         (uid, engineering_only, key),
     ).fetchone()
+
+
+def remember_person(db, uid, name, email, admin):
+    """Record who signed in, so colleagues can share with them by email.
+
+    A sign-in without a name or verified email keeps the ones already known.
+    """
+    db.execute(
+        """INSERT INTO people VALUES(?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+           ON CONFLICT(id) DO UPDATE SET
+           name=coalesce(nullif(excluded.name,''),people.name),
+           email=coalesce(nullif(excluded.email,''),people.email),
+           admin=excluded.admin,seen=excluded.seen""",
+        (uid, name, email, 1 if admin else 0),
+    )
+
+
+def names(db, ids):
+    ids = sorted({i for i in ids if isinstance(i, str)})
+    if not ids:
+        return {}
+    marks = ",".join("?" * len(ids))
+    return {
+        row["id"]: row["name"] or row["email"]
+        for row in db.execute(f"SELECT id,name,email FROM people WHERE id IN ({marks})", ids)
+        if row["name"] or row["email"]
+    }
+
+
+def people_with_email(db, email):
+    return [
+        dict(row)
+        for row in db.execute(
+            "SELECT id,name,email FROM people WHERE email<>'' AND lower(email)=lower(?)", (email,)
+        )
+    ]
+
+
+def administrators(db):
+    return [
+        dict(row)
+        for row in db.execute(
+            "SELECT id,name,email FROM people WHERE admin=1 AND email<>'' ORDER BY name,email"
+        )
+    ]
+
+
+def access_list(db, document_id):
+    return [
+        dict(row)
+        for row in db.execute(
+            """SELECT g.principal,g.permission,p.name,p.email FROM grants g
+               LEFT JOIN people p ON p.id=g.principal WHERE g.document=?
+               ORDER BY g.permission='edit' DESC, coalesce(nullif(p.name,''),p.email,g.principal)""",
+            (document_id,),
+        )
+    ]
+
+
+def permission_of(db, document_id, principal):
+    row = db.execute(
+        "SELECT permission FROM grants WHERE document=? AND principal=?", (document_id, principal)
+    ).fetchone()
+    return row["permission"] if row else None
+
+
+def set_grant(db, document_id, principal, permission):
+    db.execute(
+        """INSERT INTO grants VALUES(?,?,?) ON CONFLICT(document,principal)
+           DO UPDATE SET permission=excluded.permission""",
+        (document_id, str(UUID(principal)), permission),
+    )
+
+
+def remove_grant(db, document_id, principal):
+    db.execute("DELETE FROM grants WHERE document=? AND principal=?", (document_id, principal))
+
+
+# Each author's newest draft that nobody has reviewed yet. A later revision by
+# the same author (draft or published) supersedes it.
+QUEUE = """ FROM revisions r JOIN documents d ON d.id=r.document
+JOIN grants g ON g.document=d.id AND g.principal=? AND g.permission IN ('read','edit')
+JOIN revisions cur ON cur.document=d.id AND cur.id=d.current
+WHERE r.approved=0 AND (?=0 OR d.collection='engineering')
+AND NOT EXISTS (SELECT 1 FROM reviews v WHERE v.document=r.document AND v.revision=r.id)
+AND NOT EXISTS (SELECT 1 FROM revisions n WHERE n.document=r.document AND n.author=r.author
+  AND n.rowid<>r.rowid AND (julianday(n.created)>julianday(r.created)
+  OR (n.created=r.created AND n.rowid>r.rowid))) """
+
+
+def review_queue(db, uid, engineering_only=False, document_id=None):
+    """Drafts waiting for review, on documents this reviewer can already open."""
+    only = "AND r.document=? " if document_id else ""
+    return [
+        dict(row)
+        for row in db.execute(
+            "SELECT r.document,r.id,r.author,r.created,r.title,d.bookmark,d.collection,d.product,"
+            "cur.title AS current_title,cur.created AS current_created"
+            + QUEUE + only + "ORDER BY julianday(r.created),r.rowid",
+            (uid, engineering_only, *((document_id,) if document_id else ())),
+        )
+    ]
+
+
+def queued_draft(db, uid, document_id, revision, engineering_only=False):
+    row = db.execute(
+        "SELECT r.document,r.id,r.author,r.created,r.title,r.body,d.bookmark,d.current,"
+        "cur.title AS current_title,cur.body AS current_body,cur.created AS current_created,cur.source"
+        + QUEUE + "AND r.document=? AND r.id=?",
+        (uid, engineering_only, document_id, revision),
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def publish(db, document_id, revision, reviewer, current):
+    """Make a reviewed draft the published revision; files carry over."""
+    db.execute(
+        "UPDATE revisions SET approved=1 WHERE document=? AND id=? AND approved=0",
+        (document_id, revision),
+    )
+    db.execute("UPDATE documents SET current=? WHERE id=? AND current=?", (revision, document_id, current))
+    if db.execute("SELECT changes()").fetchone()[0] != 1:
+        raise ValueError("Published revision changed")
+    for row in db.execute(
+        "SELECT name,digest FROM attachments WHERE document=? AND revision=? ORDER BY id",
+        (document_id, current),
+    ).fetchall():
+        db.execute(
+            "INSERT INTO attachments VALUES(?,?,?,?,?)",
+            (str(uuid4()), document_id, revision, row["name"], row["digest"]),
+        )
+    record_review(db, document_id, revision, reviewer, "published", "")
+
+
+def record_review(db, document_id, revision, reviewer, decision, note):
+    db.execute(
+        "INSERT INTO reviews VALUES(?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+        (document_id, revision, reviewer, decision, note),
+    )
