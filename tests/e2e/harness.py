@@ -119,6 +119,10 @@ Use this runbook after a planned stop or a power cut on line 2.
 Write down the fault code, stop the restart and call the maintenance lead.
 """
 
+VERIFICATION = json.dumps(
+    {"checked": "2026-12-01", "result": "passed", "documents_without_classification": 0}, indent=2
+)
+
 API = json.dumps(
     {
         "openapi": "3.1.0",
@@ -309,6 +313,20 @@ def documents(objects):
             "current": "5",
             "revisions": [revision("5", "Laptop setup checklist", LAPTOP, "2026-11-25T13:20:00Z")],
             "grants": grants(read=[READER], edit=[EDITOR, ADMIN]),
+        },
+        {
+            # A real-length file name with no spaces, as many imported documents have.
+            "id": "it-verification",
+            "collection": "operations",
+            "product": "Company",
+            "discipline": "IT",
+            "author": ADMIN,
+            "bookmark": "/docs/operations/it/DOCUMENTATION_SECURITY_VERIFICATION.json",
+            "current": "1",
+            "revisions": [
+                revision("1", "DOCUMENTATION_SECURITY_VERIFICATION.json", VERIFICATION, "2026-12-01T09:00:00Z", author=ADMIN)
+            ],
+            "grants": grants(read=[READER], edit=[ADMIN]),
         },
     ]
 
