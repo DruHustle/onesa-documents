@@ -27,7 +27,7 @@ class PublicEdition(unittest.TestCase):
         )
         self.assertEqual(
             release["archive_sha256"],
-            "2541cfd2745e5784949253987b133f72ee5ca28523cad1fc79ce4fac9a596176",
+            "356ab43033cba59e9d04e3f27f66a13b84315e7a93da4b7f929b680b22db1e3a",
         )
 
 
