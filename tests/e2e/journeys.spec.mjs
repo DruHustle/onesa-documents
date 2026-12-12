@@ -21,7 +21,8 @@ async function check(page) {
   const { violations } = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]).analyze();
   expect(violations.map(v => `${v.id}: ${v.nodes.map(n => n.target).join(", ")}`)).toEqual([]);
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  // clientWidth, not innerWidth: mobile Chrome zooms out to fit overflow, which hides it from innerWidth.
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 }
 
 test("first visit explains Internal Documents and offers sign-in", async ({ page }) => {
@@ -76,6 +77,12 @@ test("a reader returns to a bookmark, searches in plain words and downloads a fi
   await expect(page.getByText(/documents? shared with you/)).toBeVisible();
   await expect(page.getByRole("heading", { level: 2, name: "Engineering" })).toBeVisible();
   await check(page);
+  // Long file names wrap instead of widening the page, in the list and on the document.
+  await expect(page.getByRole("link", { name: "DOCUMENTATION_SECURITY_VERIFICATION.json" })).toBeVisible();
+  await page.goto("/docs/operations/it/DOCUMENTATION_SECURITY_VERIFICATION.json");
+  await expect(page.getByRole("heading", { level: 1, name: "DOCUMENTATION_SECURITY_VERIFICATION.json" })).toBeVisible();
+  await check(page);
+  await page.goBack();
   await page.getByRole("searchbox", { name: "Search documents" }).fill("restart line");
   await page.getByRole("button", { name: "Search" }).click();
   await expect(page.getByRole("status")).toHaveText(/1 document matches “restart line”/);

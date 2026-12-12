@@ -64,7 +64,8 @@ STYLE = (
     "letter-spacing:-.03em;color:var(--brand-ink)}"
     ".brand .wordmark small{display:inline;font-size:.43em;font-weight:400;letter-spacing:0;"
     "color:var(--brand-tint)}"
-    "main{max-width:72rem;margin:2rem auto 3rem;padding:0 1.25rem}"
+    # Long file names and emails have no spaces: let them wrap rather than widen the page.
+    "main{max-width:72rem;margin:2rem auto 3rem;padding:0 1.25rem;overflow-wrap:break-word}"
     "h1{line-height:1.2;margin:.25rem 0 1rem;font-size:2rem}"
     "h2{line-height:1.3;font-size:1.375rem;margin:2rem 0 .75rem}h3{font-size:1.125rem;margin:1.5rem 0 .5rem}"
     "a{color:var(--accent)}"
@@ -113,6 +114,8 @@ STYLE = (
     ".heading{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:.75rem 1.5rem;"
     "max-width:50rem}"
     ".heading h1{margin-bottom:.25rem}"
+    # Flex items size to their longest word, so these must break anywhere.
+    ".heading h1,.crumbs li,.people li>span{overflow-wrap:anywhere}"
     # Reading: a comfortable line length, real headings, tables and code.
     ".reading{display:grid;grid-template-columns:minmax(0,50rem);gap:1.5rem;margin:1.5rem 0}"
     "@media (min-width:64rem){.reading.with-toc{grid-template-columns:minmax(0,50rem) 15rem}"
