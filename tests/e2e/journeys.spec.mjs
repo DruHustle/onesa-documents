@@ -4,6 +4,7 @@ import AxeBuilder from "@axe-core/playwright";
 const PROVIDER_LOGOUT = "https://localhost:8445";
 const FARMER = "/docs/smart-farmer/architecture/SYSTEM_OVERVIEW";
 const LAPTOP = "/docs/operations/it/laptop-setup";
+const FLIGHT = "/docs/drone/architecture/flight-control.mmd";
 
 async function signIn(page, person, path = "/") {
   await page.goto(path);
@@ -171,3 +172,40 @@ for (const [name, origin, expected] of [
     await expect(page.getByRole("heading", { name: "Choose a test person" })).toBeVisible();
   });
 }
+
+test("an administrator shares a document, then reviews and publishes a draft", async ({ page, browser }) => {
+  // A colleague is found by email once they have signed in.
+  const other = await browser.newContext({ ignoreHTTPSErrors: true });
+  await signIn(await other.newPage(), "newcomer", "https://localhost:8443/");
+  await other.close();
+
+  await signIn(page, "admin", FLIGHT);
+  await page.getByLabel("Colleague's work email").fill("newcomer@example.test");
+  await page.getByLabel("Access").selectOption("read");
+  await page.getByRole("button", { name: "Share", exact: true }).click();
+  await expect(page.getByRole("status")).toContainText("Shared.");
+  await expect(page.locator(".people")).toContainText("Nico Newcomer");
+  await check(page);
+  await page.getByRole("button", { name: "Remove Nico Newcomer" }).click();
+  await expect(page.getByRole("status")).toContainText("Access removed.");
+  await expect(page.locator(".people")).not.toContainText("Nico Newcomer");
+
+  await page.getByRole("link", { name: "Edit", exact: true }).click();
+  const marker = "%% reviewed " + Date.now();
+  const text = await page.getByLabel("Document text").inputValue();
+  await page.getByLabel("Document text").fill(text + "\n" + marker);
+  await page.getByRole("button", { name: "Save draft" }).click();
+  await expect(page.getByRole("status")).toContainText("Draft saved.");
+  await expect(page.getByText("1 draft of this document is waiting for review")).toBeVisible();
+
+  await page.getByRole("link", { name: "Review drafts" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Drafts to review" })).toBeVisible();
+  await check(page);
+  await page.getByRole("link", { name: "Flight control sequence" }).click();
+  await expect(page.locator(".diff")).toContainText(marker);
+  await check(page);
+  await page.getByRole("button", { name: "Publish this draft" }).click();
+  await expect(page.getByRole("status")).toContainText("Published.");
+  await page.goto(FLIGHT);
+  await expect(page.locator("article")).toContainText(marker);
+});

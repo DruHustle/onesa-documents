@@ -26,6 +26,7 @@ EDITOR = "12345678-0000-4000-b000-000000000001"
 PORTAL = "12345678-0000-4000-b000-000000000002"
 MEMBER = "12345678-0000-4000-b000-000000000003"
 ADMIN = "12345678-0000-4000-b000-000000000004"
+REVIEWER = "12345678-0000-4000-b000-000000000005"
 BOOKMARK = "/docs/architecture/ONESA_DESIGN_SYSTEM"
 
 
@@ -42,6 +43,8 @@ class Journeys(unittest.TestCase):
         self.online = True
         # The person the stand-in provider signs in at the next callback.
         self.signer_uid = MEMBER
+        # Extra ID token claims (name, email) per person.
+        self.profiles = {}
         self.cfg = {
             "DOCS_ISSUER": ISS,
             "DOCS_ORIGIN": WEB,
@@ -124,7 +127,7 @@ class Journeys(unittest.TestCase):
             "exp": now + 300,
             "aud": aud,
             UID: uid,
-            "https://onesa.eu/claims/roles": ["editor" if uid == EDITOR else "viewer"],
+            "https://onesa.eu/claims/roles": {EDITOR: ["editor"], REVIEWER: ["administrator"]}.get(uid, ["viewer"]),
             PRODUCTS: [PRODUCT] if products is None else products,
         }
         claims.update(overrides)
@@ -144,7 +147,10 @@ class Journeys(unittest.TestCase):
         self.assertEqual(code, "fixture-code")
         return {
             "access_token": self.token(self.signer_uid),
-            "id_token": self.token(self.signer_uid, aud="docs-web", nonce=self.auth["nonce"][0]),
+            "id_token": self.token(
+                self.signer_uid, aud="docs-web", nonce=self.auth["nonce"][0],
+                **self.profiles.get(self.signer_uid, {}),
+            ),
         }
 
     def start(self):
@@ -1596,6 +1602,185 @@ class Journeys(unittest.TestCase):
             "form-action 'self' https://identity.example.test https://account-stage.example.test;", policy
         )
         self.assertIn("default-src 'none'", policy)
+
+    # Sharing, review and names (owner decisions, 2026-12-12).
+
+    def switch_to(self, uid):
+        # Sign out of the browser session, then sign in as someone else.
+        self.client.cookies.clear()
+        return self.sign_in_as(uid)
+
+    def meet(self, uid, name, email, admin=False):
+        with catalog.connection(self.database) as db:
+            catalog.remember_person(db, uid, name, email, admin)
+
+    def grant(self, uid, permission="read", document="old-42"):
+        with catalog.connection(self.database) as db:
+            catalog.set_grant(db, document, uid, permission)
+
+    def grants(self, document="old-42"):
+        with catalog.connection(self.database) as db:
+            return {r["principal"]: r["permission"] for r in db.execute(
+                "SELECT principal,permission FROM grants WHERE document=?", (document,))}
+
+    def share(self, email, permission="", origin=WEB):
+        data = {"email": email}
+        if permission:
+            data["permission"] = permission
+        return self.client.post("/share/old-42", data=data, headers={"Origin": origin} if origin else {})
+
+    def test_sign_in_remembers_names_and_only_verified_emails(self):
+        self.profiles = {
+            EDITOR: {"name": "Eda Editor", "email": "Eda@Example.test", "email_verified": True},
+            MEMBER: {"name": "mo@example.test", "email": "mo@example.test", "email_verified": False},
+        }
+        self.switch_to(EDITOR)
+        self.assertEqual(self.auth["scope"], ["openid profile email"])
+        self.switch_to(MEMBER)
+        with catalog.connection(self.database) as db:
+            people = {r["id"]: dict(r) for r in db.execute("SELECT id,name,email,admin FROM people")}
+        self.assertEqual(people[EDITOR]["name"], "Eda Editor")
+        self.assertEqual(people[EDITOR]["email"], "eda@example.test")
+        # An unverified address is never usable for sharing.
+        self.assertEqual(people[MEMBER]["email"], "")
+        page = self.client.get(BOOKMARK).text
+        self.assertIn("by Eda Editor", page)
+        self.assertNotIn("Onesa user 12345678", page)
+
+    def test_imported_author_names_read_as_names(self):
+        from internal_documents.app import person
+
+        self.assertEqual(person("Ada Lovelace", MEMBER), "Ada Lovelace")
+        self.assertEqual(person(EDITOR, MEMBER), "Onesa user 12345678")
+        self.assertEqual(person(EDITOR, MEMBER, {EDITOR: "Eda Editor"}), "Eda Editor")
+        self.assertEqual(person(MEMBER, MEMBER), "you")
+
+    def test_editors_share_by_email_and_only_administrators_grant_edit(self):
+        self.meet(PORTAL, "Pat Portal", "pat@example.test")
+        self.meet(REVIEWER, "Rev Reviewer", "rev@example.test", admin=True)
+        self.switch_to(EDITOR)
+        page = self.client.get(BOOKMARK).text
+        self.assertIn('<h2 id="sharing">Sharing</h2>', page)
+        self.assertNotIn('name="permission"', page)
+        # Cross-site posts are refused.
+        self.assertEqual(self.share("pat@example.test", origin="https://evil.example.test").status_code, 403)
+        self.assertEqual(self.share("pat@example.test", origin="").status_code, 403)
+        shared = self.share("PAT@example.test", permission="edit")
+        self.assertEqual(shared.status_code, 303)
+        self.assertEqual(shared.headers["location"], BOOKMARK + "?share=added#sharing")
+        # An editor can only share read access, whatever the form says.
+        self.assertEqual(self.grants()[PORTAL], "read")
+        self.assertEqual(self.client.get("/api/documents/old-42", headers=self.bearer(PORTAL)).status_code, 200)
+        self.assertIn("Shared. They can now find it", self.client.get(BOOKMARK + "?share=added").text)
+        self.assertEqual(self.share("nobody@example.test").headers["location"], BOOKMARK + "?share=unknown#sharing")
+        self.meet("12345678-0000-4000-b000-000000000009", "Twin", "pat@example.test")
+        self.assertEqual(self.share("pat@example.test").headers["location"], BOOKMARK + "?share=ambiguous#sharing")
+        # Editors remove read access but never another editor's.
+        self.grant(REVIEWER, "edit")
+        refused = self.client.post("/share/old-42/remove", data={"principal": REVIEWER}, headers={"Origin": WEB})
+        self.assertEqual(refused.headers["location"], BOOKMARK + "?share=forbidden#sharing")
+        self.assertEqual(self.grants()[REVIEWER], "edit")
+        removed = self.client.post("/share/old-42/remove", data={"principal": PORTAL}, headers={"Origin": WEB})
+        self.assertEqual(removed.headers["location"], BOOKMARK + "?share=removed#sharing")
+        self.assertNotIn(PORTAL, self.grants())
+        # Readers can't share.
+        self.switch_to(MEMBER)
+        self.assertNotIn('id="sharing"', self.client.get(BOOKMARK).text)
+        self.assertEqual(self.share("pat@example.test").status_code, 403)
+        # Administrators choose read or edit.
+        self.switch_to(REVIEWER)
+        self.assertIn('name="permission"', self.client.get(BOOKMARK).text)
+        self.meet("12345678-0000-4000-b000-000000000009", "Twin", "twin@example.test")
+        self.share("twin@example.test", permission="edit")
+        self.assertEqual(self.grants()["12345678-0000-4000-b000-000000000009"], "edit")
+
+    def review_setup(self):
+        self.meet(EDITOR, "Eda Editor", "eda@example.test")
+        self.meet(REVIEWER, "Rev Reviewer", "rev@example.test", admin=True)
+        self.grant(REVIEWER, "read")
+        self.switch_to(EDITOR)
+        self.assertEqual(self.save_form("Pump drawing v3", "Approved content\nNew wiring table").status_code, 303)
+        with catalog.connection(self.database) as db:
+            return db.execute("SELECT id FROM revisions WHERE approved=0").fetchone()["id"]
+
+    def test_administrators_review_and_publish_drafts_with_their_files(self):
+        rid = self.review_setup()
+        self.assertIn("is waiting for approval", self.client.get(BOOKMARK).text)
+        self.assertEqual(self.client.get("/review").status_code, 403)
+        self.switch_to(REVIEWER)
+        home = self.client.get("/").text
+        self.assertIn('<a href="/review">Review drafts</a>', home)
+        queue = self.client.get("/review").text
+        self.assertIn("Pump drawing v3", queue)
+        self.assertIn("By Eda Editor", queue)
+        self.assertIn("1 draft of this document is waiting for review", self.client.get(BOOKMARK).text)
+        detail = self.client.get("/review/old-42/" + rid).text
+        self.assertIn('<span class="add">+ New wiring table</span>', detail)
+        self.assertIn("Title: Test pump drawing → Pump drawing v3", detail)
+        self.assertEqual(
+            self.client.post("/review/old-42/" + rid, data={"decision": "publish", "note": ""}).status_code, 403
+        )
+        done = self.client.post(
+            "/review/old-42/" + rid, data={"decision": "publish", "note": ""}, headers={"Origin": WEB}
+        )
+        self.assertEqual(done.headers["location"], "/review?done=published")
+        self.assertIn("No drafts are waiting for review.", self.client.get("/review?done=published").text)
+        with catalog.connection(self.database) as db:
+            self.assertEqual(db.execute("SELECT current FROM documents WHERE id='old-42'").fetchone()[0], rid)
+            review = db.execute("SELECT reviewer,decision FROM reviews").fetchone()
+            files = db.execute("SELECT count(*) FROM attachments WHERE revision=?", (rid,)).fetchone()[0]
+            history = db.execute("SELECT count(*) FROM revisions WHERE approved=1").fetchone()[0]
+        self.assertEqual(tuple(review), (REVIEWER, "published"))
+        self.assertEqual(files, 1)
+        self.assertEqual(history, 2)
+        # Readers see the new text; the old file address keeps working.
+        reader = self.client.get("/api/documents/old-42", headers=self.bearer()).json()
+        self.assertEqual(reader["title"], "Pump drawing v3")
+        self.assertEqual(self.client.get("/api/attachments/drawing42", headers=self.bearer()).content, self.attachment)
+        # A second decision on the same draft is refused.
+        again = self.client.post(
+            "/review/old-42/" + rid, data={"decision": "return", "note": "late"}, headers={"Origin": WEB}
+        )
+        self.assertEqual(again.headers["location"], "/review?done=gone")
+        self.switch_to(EDITOR)
+        self.assertNotIn("waiting for approval", self.client.get(BOOKMARK).text)
+
+    def test_returned_drafts_carry_the_reviewers_note(self):
+        rid = self.review_setup()
+        self.switch_to(REVIEWER)
+        done = self.client.post(
+            "/review/old-42/" + rid,
+            data={"decision": "return", "note": "Please add the pump curve."},
+            headers={"Origin": WEB},
+        )
+        self.assertEqual(done.headers["location"], "/review?done=returned")
+        self.assertNotIn("Pump drawing v3", self.client.get("/review").text)
+        self.switch_to(EDITOR)
+        page = self.client.get(BOOKMARK).text
+        self.assertIn("was returned by Rev Reviewer: “Please add the pump curve.”", page)
+        self.assertIn("Reviewer's note: “Please add the pump curve.”", self.client.get("/edit/old-42").text)
+        # Saving again puts the new draft back in the queue.
+        self.save_form("Pump drawing v4", "Approved content\nPump curve")
+        self.switch_to(REVIEWER)
+        queue = self.client.get("/review").text
+        self.assertIn("Pump drawing v4", queue)
+        self.assertNotIn("Pump drawing v3", queue)
+
+    def test_review_needs_an_administrator_with_access_to_the_document(self):
+        self.review_setup()
+        outsider = {"https://onesa.eu/claims/roles": ["administrator"]}
+        listing = self.client.get("/review", headers=self.bearer(PORTAL, **outsider))
+        self.assertEqual(listing.status_code, 200)
+        self.assertIn("No drafts are waiting for review.", listing.text)
+        refused = self.client.get("/review", headers={**self.bearer(MEMBER), "Accept": "text/html"})
+        self.assertEqual(refused.status_code, 403)
+        self.assertIn("Only Onesa administrators review drafts.", refused.text)
+
+    def test_help_names_administrators_to_signed_in_staff_only(self):
+        self.meet(REVIEWER, "Rev Reviewer", "rev@example.test", admin=True)
+        self.assertNotIn("mailto:", self.client.get("/help").text)
+        self.switch_to(MEMBER)
+        self.assertIn('<a href="mailto:rev@example.test">Rev Reviewer</a>', self.client.get("/help").text)
 
 if __name__ == "__main__":
     unittest.main()
