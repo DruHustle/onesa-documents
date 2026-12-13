@@ -32,7 +32,7 @@ class PublicEdition(unittest.TestCase):
         # Pin every display-only change independently from the immutable input archive.
         self.assertEqual(
             hashlib.sha256(json.dumps(release["display_name_files"], sort_keys=True).encode()).hexdigest(),
-            "03d701c2f26fe9b3345059631ca2a71db93909019a65ca1ec3f82c57554e5399",
+            "7074639202d997ef37eff2e622a4b4acfc4d18eaee23cd5f2702b21dad7a34e2",
         )
 
     def test_unapproved_display_name_bytes_are_rejected(self):
@@ -64,7 +64,7 @@ class PublicEdition(unittest.TestCase):
                             self.assertIn("generated/manuals/" + manual["file"], files)
                             self.assertNotIn("AI Platform", manual["name"] + manual["description"])
                     else:
-                        self.assertNotIn("AI Platform", text, name)
+                        self.assertNotIn("ai platform", text.casefold(), name)
             for diagram in json.loads((output / "generated/diagrams.json").read_text()):
                 path = "generated/diagrams/" + diagram["id"] + ".mmd"
                 self.assertEqual(diagram["source_sha256"], files[path])

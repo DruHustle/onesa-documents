@@ -27,7 +27,7 @@ def display_name_bytes(name, data, originals, renamed):
             b'"name": "Onesa AI Technical Design"',
         ).replace(b'"description": "AI Platform ', b'"description": "Onesa AI ')
     else:
-        data = re.sub(rb"(?:[Tt]he )?(?:Onesa )?AI Platform", b"Onesa AI", data)
+        data = re.sub(rb"(?:[Tt]he )?(?:Onesa )?AI [Pp]latform", b"Onesa AI", data)
     if name == "generated/diagrams.json":
         for path, digest in renamed.items():
             if path.endswith(".mmd"):
