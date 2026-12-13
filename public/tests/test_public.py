@@ -29,14 +29,23 @@ class PublicEdition(unittest.TestCase):
             release["archive_sha256"],
             "356ab43033cba59e9d04e3f27f66a13b84315e7a93da4b7f929b680b22db1e3a",
         )
+        # Pin every display-only change independently from the immutable input archive.
+        self.assertEqual(
+            hashlib.sha256(json.dumps(release["display_name_files"], sort_keys=True).encode()).hexdigest(),
+            "03d701c2f26fe9b3345059631ca2a71db93909019a65ca1ec3f82c57554e5399",
+        )
 
+    def test_unapproved_display_name_bytes_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, "display name checksum mismatch"):
+            edition.display_name_bytes("index.html", b"AI Platform", {}, {"index.html": "0" * 64})
 
     def test_approved_artifact_is_reconstructed_without_identity(self):
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp) / "site"
             with patch.dict("os.environ", {}, clear=True):
                 edition.build(output)
-            expected = json.loads((edition.ROOT / "release.json").read_text())["files"]
+            release = json.loads((edition.ROOT / "release.json").read_text())
+            expected = release["files"] | release["display_name_files"]
             files = {
                 p.relative_to(output).as_posix(): hashlib.sha256(
                     p.read_bytes()
@@ -45,6 +54,20 @@ class PublicEdition(unittest.TestCase):
                 if p.is_file()
             }
             self.assertEqual(files, expected)
+            self.assertIn("<h1>Onesa AI</h1>", (output / "docs/public/ai-platform.html").read_text())
+            self.assertIn("https://platform.onesa.eu", (output / "index.html").read_text())
+            for name in files:
+                if Path(name).suffix in (".html", ".js", ".svg", ".mmd", ".json"):
+                    text = (output / name).read_text()
+                    if name == "generated/manuals.json":
+                        for manual in json.loads(text):
+                            self.assertIn("generated/manuals/" + manual["file"], files)
+                            self.assertNotIn("AI Platform", manual["name"] + manual["description"])
+                    else:
+                        self.assertNotIn("AI Platform", text, name)
+            for diagram in json.loads((output / "generated/diagrams.json").read_text()):
+                path = "generated/diagrams/" + diagram["id"] + ".mmd"
+                self.assertEqual(diagram["source_sha256"], files[path])
             self.assertIn(
                 "Onesa Developer Docs",
                 (output / "docs/public/introduction.html").read_text(),

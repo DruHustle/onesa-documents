@@ -126,7 +126,7 @@ VERIFICATION = json.dumps(
 API = json.dumps(
     {
         "openapi": "3.1.0",
-        "info": {"title": "AI Platform inference API", "version": "2026.12"},
+        "info": {"title": "Onesa AI inference API", "version": "2026.12"},
         "paths": {
             "/v1/generate": {"post": {"summary": "Generate a completion", "responses": {"200": {"description": "Generated text"}}}},
             "/v1/health": {"get": {"summary": "Service health", "responses": {"200": {"description": "Healthy"}}}},
@@ -251,12 +251,12 @@ def documents(objects):
         {
             "id": "ai-api",
             "collection": "engineering",
-            "product": "Onesa AI Platform",
+            "product": "Onesa AI",
             "discipline": "interfaces",
             "author": ADMIN,
             "bookmark": "/docs/ai-platform/api/openapi.json",
             "current": "v7",
-            "revisions": [revision("v7", "AI Platform API description", API, "2026-11-30T16:00:00Z", author=ADMIN)],
+            "revisions": [revision("v7", "Onesa AI API description", API, "2026-11-30T16:00:00Z", author=ADMIN)],
             "grants": grants(read=[READER, EDITOR], edit=[ADMIN]),
         },
         {

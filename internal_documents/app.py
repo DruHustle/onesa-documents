@@ -252,13 +252,19 @@ def collection_name(slug):
     return COLLECTION_NAMES.get(slug, slug.replace("-", " ").capitalize())
 
 
+def product_name(record):
+    """Keep imported metadata intact while grouping historical names together."""
+    name = record["product"]
+    return "Onesa AI" if name in ("Onesa AI Platform", "AI Platform") else name
+
+
 def shelf(record):
     """Collection, product and discipline in plain words."""
     discipline = record["discipline"]
     return " · ".join(
         part for part in (
             collection_name(record["collection"]),
-            record["product"],
+            product_name(record),
             discipline[:1].upper() + discipline[1:],
         ) if part
     )
@@ -1385,9 +1391,9 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
             # Browsing: grouped by collection, then product.
             groups = {}
             for row in sorted(rows, key=lambda row: (
-                collection_name(row["collection"]).casefold(), row["product"].casefold(), row["title"].casefold()
+                collection_name(row["collection"]).casefold(), product_name(row).casefold(), row["title"].casefold()
             )):
-                groups.setdefault(row["collection"], {}).setdefault(row["product"], []).append(row)
+                groups.setdefault(row["collection"], {}).setdefault(product_name(row), []).append(row)
             sections = []
             for slug, products in groups.items():
                 level = "h2" if collection else "h3"
@@ -1452,7 +1458,7 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
         if link_title:
             trail += '<li><a href="' + html.escape(rec["bookmark"], quote=True) + '">' + html.escape(rec["title"]) + "</a></li>"
         else:
-            trail += "<li>" + html.escape(rec["product"]) + "</li>"
+            trail += "<li>" + html.escape(product_name(rec)) + "</li>"
         return '<nav class="crumbs" aria-label="Breadcrumb"><ol>' + trail + "</ol></nav>"
 
     def edit_address(rec, start=""):
@@ -1764,7 +1770,7 @@ def create(settings=None, *, keys=None, exchange=None, clock=time.time):
                 '<li><a href="/review/' + quote(d["document"], safe="") + "/" + quote(d["id"], safe="") + '">'
                 + html.escape(d["title"]) + "</a><small>By " + html.escape(person(d["author"], uid, known))
                 + " · saved " + html.escape(when(d["created"], with_time=True)) + " · "
-                + html.escape(collection_name(d["collection"]) + " · " + d["product"]) + "</small></li>"
+                + html.escape(collection_name(d["collection"]) + " · " + product_name(d)) + "</small></li>"
                 for d in drafts
             ) + "</ul>"
         else:

@@ -253,6 +253,8 @@ FIELDS = "d.id,d.collection,d.product,d.discipline,d.bookmark,d.author,r.title,r
 
 HAYSTACK = (
     "lower(d.collection || char(10) || r.title || char(10) || d.product"
+    # Preserve searches for the original label as well as the current product name.
+    " || CASE WHEN d.product='AI Platform' THEN char(10) || 'Onesa AI' ELSE '' END"
     " || char(10) || d.discipline || char(10) || r.body)"
 )
 # Enough words for any realistic query; a 256-character query stays bounded.

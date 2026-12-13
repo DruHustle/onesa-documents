@@ -1478,6 +1478,21 @@ class Journeys(unittest.TestCase):
         self.assertIn('href="/">Clear search</a>', listed)
         self.assertIn("1 document shared with you", self.client.get("/", headers=reader).text)
 
+    def test_ai_label_changes_do_not_rewrite_legacy_documents(self):
+        reader = self.bearer()
+        for source in ("AI Platform", "Onesa AI Platform", "Onesa AI"):
+            with self.subTest(source=source):
+                with catalog.connection(self.database) as db:
+                    db.execute("UPDATE documents SET product=? WHERE id='old-42'", (source,))
+                self.assertIn("<h3>Onesa AI</h3>", self.client.get("/", headers=reader).text)
+                self.assertIn("<li>Onesa AI</li>", self.client.get(BOOKMARK, headers=reader).text)
+                found = self.client.get("/", params={"q": "Onesa AI"}, headers=reader).text
+                self.assertIn("Engineering · Onesa AI · Drawings", found)
+                self.assertNotIn("AI Platform", found)
+                raw = self.client.get("/api/documents/old-42", headers=reader).json()
+                self.assertEqual(raw["product"], source)
+                self.assertEqual(raw["bookmark"], BOOKMARK)
+
     def test_document_page_reads_in_plain_words(self):
         page = self.client.get(BOOKMARK, headers=self.bearer(EDITOR)).text
         self.assertIn(

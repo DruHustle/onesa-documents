@@ -63,6 +63,7 @@ test("a reader returns to a bookmark, searches in plain words and downloads a fi
   await expect(page).toHaveURL(/#proof-of-delivery$/);
   await check(page);
   await page.goto("/docs/ai-platform/api/openapi.json");
+  await expect(page.getByRole("navigation", { name: "Breadcrumb" })).toContainText("Onesa AI");
   await expect(page.getByText("JSON data")).toBeVisible();
   await check(page);
 
