@@ -83,8 +83,6 @@ def build(output):
                 dest = stage / name
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(display_name_bytes(name, data, expected, renamed))
-        import public_guides
-        public_guides.publish(stage, ROOT)
         # Explicit reviewed publications only. Never scan internal source, ACLs,
         # private objects or the repository root to discover public material.
         catalog = json.loads((ROOT / "publications.json").read_text())
@@ -157,6 +155,9 @@ def build(output):
                 )
                 + "</ul></html>"
             )
+        # Validate archive and publication paths before processing the reviewed guide update.
+        import public_guides
+        public_guides.publish(stage, ROOT)
         os.replace(stage, output)
 
 
