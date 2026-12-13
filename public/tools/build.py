@@ -14,6 +14,29 @@ from pathlib import Path, PurePosixPath
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def display_name_bytes(name, data, originals, renamed):
+    """Rebrand only the listed text assets of this pinned public release."""
+    if name not in renamed:
+        return data
+    if PurePosixPath(name).suffix not in (".html", ".js", ".json", ".mmd", ".svg"):
+        raise ValueError("Invalid public display name target")
+    if name == "generated/manuals.json":
+        # The existing PDF download name and its original bytes stay unchanged.
+        data = data.replace(
+            br'"name": "Onesa \u2014 AI Platform Technical Design"',
+            b'"name": "Onesa AI Technical Design"',
+        ).replace(b'"description": "AI Platform ', b'"description": "Onesa AI ')
+    else:
+        data = re.sub(rb"(?:[Tt]he )?(?:Onesa )?AI [Pp]latform", b"Onesa AI", data)
+    if name == "generated/diagrams.json":
+        for path, digest in renamed.items():
+            if path.endswith(".mmd"):
+                data = data.replace(originals[path].encode(), digest.encode())
+    if hashlib.sha256(data).hexdigest() != renamed[name]:
+        raise ValueError("Public display name checksum mismatch")
+    return data
+
+
 def build(output):
     release = json.loads((ROOT / "release.json").read_text())
     baseline = io.BytesIO()
@@ -37,6 +60,9 @@ def build(output):
         with zipfile.ZipFile(baseline) as z:
             entries = z.namelist()
             expected = release["files"]
+            renamed = release.get("display_name_files", {})
+            if not isinstance(renamed, dict) or not renamed.keys() <= expected.keys():
+                raise ValueError("Unlisted public display name target")
             if len(entries) != len(set(entries)) or set(entries) != set(expected):
                 raise ValueError("Public file list changed")
             for name in entries:
@@ -56,7 +82,7 @@ def build(output):
                     raise ValueError("Public file checksum mismatch")
                 dest = stage / name
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(data)
+                dest.write_bytes(display_name_bytes(name, data, expected, renamed))
         # Explicit reviewed publications only. Never scan internal source, ACLs,
         # private objects or the repository root to discover public material.
         catalog = json.loads((ROOT / "publications.json").read_text())

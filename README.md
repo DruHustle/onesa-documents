@@ -11,7 +11,9 @@ Use the same document path under the internal origin when updating an internal b
 
 ## Public build
 
-The imported public release reproduces the existing site's approved developer guides, search index, diagrams, PDF downloads, images, and front-end assets. `public/release.json` binds the source deployment and every public file to a digest. `python public/tools/build.py /tmp/onesa-public-dist` produces a fresh static root with no need for Portal, Identity, the internal service or the original hosting provider. Use the `public` project root and its `vercel.json` for preview/production. No catch-all should turn a missing internal URL into a successful public response. Additional approved external publications use explicit title, slug, source checksum and format entries in `public/publications.json`; publish only reviewed external sources. Store limited or private documents solely in the internal store.
+The imported public release reproduces the existing site's approved developer guides, search index, diagrams, PDF downloads, images, and front-end assets. `public/release.json` binds the source deployment and every public file to a digest. The Onesa AI display name is applied only to the listed public text assets after their original hashes pass. The builder verifies the resulting bytes against `display_name_files`. Existing URLs, approved archive parts, PDF filenames and downloads stay intact.
+
+`python public/tools/build.py /tmp/onesa-public-dist` produces a fresh static root with no need for Portal, Identity, the internal service or the original hosting provider. Use the `public` project root and its `vercel.json` for preview/production. No catch-all should turn a missing internal URL into a successful public response. Additional approved external publications use explicit title, slug, source checksum and format entries in `public/publications.json`; publish only reviewed external sources. Store limited or private documents solely in the internal store.
 
 ## Internal pilot
 
