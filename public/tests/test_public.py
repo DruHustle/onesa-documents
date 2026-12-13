@@ -46,6 +46,17 @@ class PublicEdition(unittest.TestCase):
                 edition.build(output)
             release = json.loads((edition.ROOT / "release.json").read_text())
             expected = release["files"] | release["display_name_files"]
+            pins = json.loads((edition.ROOT / "discovery_hashes.json").read_text())
+            self.assertEqual(hashlib.sha256(json.dumps(pins, sort_keys=True).encode()).hexdigest(),
+                             "9ed0ebfe781e047ea64ee72c592799ab40a61b7a5540f9c824fe1fb1715baaea")
+            self.assertEqual(len(pins["files"]), 15)
+            self.assertTrue(pins["files"].keys() <= expected.keys())
+            expected.update(pins["files"])
+            import check_discovery
+            self.assertEqual(check_discovery.check(output), [])
+            tutorial = (output / "tutorials.html").read_text()
+            self.assertEqual(tutorial.count("What to check"), 7)
+            self.assertNotIn("Screenshot unavailable", tutorial)
             files = {
                 p.relative_to(output).as_posix(): hashlib.sha256(
                     p.read_bytes()

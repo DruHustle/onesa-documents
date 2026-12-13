@@ -17,7 +17,9 @@ The imported public release reproduces the existing site's approved developer gu
 
 Before approving a replacement public edition for the five guide summaries and assistant page, run `python public/tools/check_discovery.py /path/to/built-candidate`. This offline check expects the current Docusaurus output layout. It compares the five rendered descriptions with their social tags and compiled guide and sidebar metadata. The 120–160 character range is an editorial check for these guides. It also checks that the public assistant offers four questions and links to the guides in the initial HTML and includes the help title and links in compiled JavaScript.
 
-The existing approved edition predates this content and is expected to fail this candidate check. Regenerate a candidate from reviewed public sources, verify it in a browser after hydration and client-side navigation, and review the release manifest separately before publication. This command does not change the archive, grant approval or publish content.
+The publisher verifies the original archive and display-name changes before applying the public guide update. The approved input in `public/discovery.json` contains five summaries and two public page components. It excludes authenticated assistant code. To reproduce the input, run `node public/tools/compile_guides.cjs /path/to/reviewed/onesa-ai-platform` with the versions listed in that tool. It reads only the pinned source revision. Run this offline release step only against reviewed source. The standard Python build does not run Node or fetch remote code.
+
+Review the changes to seven HTML files and eight matching Docusaurus chunks, verify hydration and in-app navigation on mobile and desktop, then independently compare the output to `public/discovery_hashes.json`. Input and output digests are pinned in the public release test. A new upstream edition or a changed module map requires review before the update can be used again.
 
 ## Internal pilot
 
