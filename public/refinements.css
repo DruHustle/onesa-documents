@@ -1,0 +1,34 @@
+/* Appended to the approved stylesheet by tools/refinements.py. */
+
+/* Header: the document mark beside the name; on phones the search gets a full row. */
+.navbar__brand::before{content:"";flex:none;width:1.75rem;height:1.75rem;margin-right:.5rem;background:url(/brand/icons/v1/onesa-docs.svg) center/contain no-repeat}
+@media (max-width:600px){
+  .theme-layout-navbar-right>div:has(>.global-search),.navbar__items--right .global-search{flex:1 1 100%;width:100%}
+  .global-search input{width:100%}
+}
+.global-search input::placeholder{color:var(--onesa-muted);opacity:1}
+
+/* Footer links. */
+.footer__copyright a{color:inherit;text-decoration:underline;text-underline-offset:2px;white-space:nowrap}
+.footer__copyright a:hover{text-decoration-thickness:2px}
+
+/* Page not found: one row of links. */
+.not-found-links{display:flex;flex-wrap:wrap;gap:.5rem 1.5rem;margin:1.5rem 0 0}
+.not-found-links a{text-decoration:underline;text-underline-offset:2px}
+
+/* Search fields above the manual and gallery cards. */
+.portal-page label:has(>input:not([type=checkbox]):not([type=radio])){display:block;margin:1.5rem 0;font-weight:600}
+.portal-page label>input:not([type=checkbox]):not([type=radio]){display:block;width:100%;max-width:28rem;min-height:var(--onesa-control-size);margin-top:.35rem;padding:.55rem .8rem;border:1px solid var(--onesa-border);border-radius:8px;background:var(--onesa-canvas);color:var(--onesa-text);font:inherit;font-weight:400}
+
+/* Code blocks before the page script has chosen the dark colours. */
+[data-theme=dark] [class*=codeBlockContainer]:not(#_){border:1px solid var(--onesa-divider)}
+
+/* API reference: follow the dark theme, and don't offer sign-in on a read-only page. */
+[data-theme=dark] .api-page .swagger-ui{background:var(--onesa-surface);color:var(--onesa-text);color-scheme:dark}
+[data-theme=dark] .api-page .swagger-ui .scheme-container{background:none;box-shadow:none;border-bottom:1px solid var(--onesa-divider)}
+[data-theme=dark] .api-page .swagger-ui button{background-color:transparent;color:var(--onesa-text)}
+[data-theme=dark] .api-page .swagger-ui :is(input,select,textarea),[data-theme=dark] .api-page .swagger-ui .json-schema-2020-12-expand-deep-button{background-color:var(--onesa-canvas);color:var(--onesa-text);border-color:var(--onesa-border)}
+[data-theme=dark] .api-page .swagger-ui :is(.schemes-server-container label,.servers-title){color:var(--onesa-text)}
+.api-page .swagger-ui .auth-wrapper{display:none}
+.api-page .swagger-ui .servers-title{display:block;margin-bottom:.35rem}
+.api-page .swagger-ui .schemes-server-container label select{margin-left:.5rem}

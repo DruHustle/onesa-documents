@@ -1,0 +1,44 @@
+{
+  "footer": [
+    {"label": "Legal notice", "href": "https://onesa.eu/en/impressum"},
+    {"label": "Privacy", "href": "https://onesa.eu/en/privacy"}
+  ],
+  "not_found": {
+    "message": "This page doesn't exist or has moved.",
+    "links": [
+      {"label": "Go to the home page", "href": "/"},
+      {"label": "Browse all guides", "href": "/docs/public/introduction"},
+      {"label": "Get help with Onesa AI", "href": "/assistant"}
+    ]
+  },
+  "pages": {
+    "api-explorer": {"title": "API explorer", "description": "Browse the API operations, request bodies and responses of Onesa AI, the Company Portal and the Robot simulator in a read-only reference."},
+    "architecture": {"title": "Architecture & Workflows", "description": "Explore interactive diagrams of the Onesa products. Zoom, switch views and select a component to see its role, connections and current status."},
+    "checklists": {"title": "Deployment checklists", "description": "Use these checklists to prepare local development, Apple Silicon and NVIDIA setups for Onesa AI. Your notes stay in this browser."},
+    "downloads": {"title": "Technical manuals", "description": "Download the Onesa technical manuals as PDF files, from the API reference to architecture, agents and security, with checksums to verify each file."},
+    "feedback": {"title": "Documentation feedback", "description": "Prepare a report about an error, a broken link or outdated instructions in the Onesa documentation, then copy or download it. Nothing is sent."},
+    "gallery": {"title": "Technical asset gallery", "description": "Browse Onesa architecture diagrams and application walkthroughs, and download the diagrams as SVG or PNG files or open their reference pages."}
+  },
+  "guides": {
+    "ai-platform": "See what Onesa AI offers today: a protected Chat, Knowledge, Agents and Travel workspace, and an isolated Industrial Investigation demonstration.",
+    "applications": "Learn what Chat, Knowledge, Agents and Travel do in Onesa AI, how each one handles your data, and which applications are still planned.",
+    "deployment-overview": "Understand how Onesa products are released, how development, staging and production differ, and how configuration and private data are kept apart.",
+    "glossary": "Look up the terms used in the Onesa documentation, including ModelClient, RAG, pgvector, server-sent events, CSRF and LoRA.",
+    "introduction": "Start here with Onesa AI: conversations, private knowledge and guided workflows that share authenticated APIs and configurable model providers.",
+    "security-overview": "See how the Company Portal, Onesa AI and Robot authenticate separately, check access to every object and limit what tools and models can do."
+  },
+  "dark_code": {
+    "plain": {"color": "#e5edf6", "backgroundColor": "#14243a"},
+    "styles": [
+      {"types": ["comment", "prolog", "doctype", "cdata"], "style": {"color": "#b4c4d6", "fontStyle": "italic"}},
+      {"types": ["namespace"], "style": {"opacity": 0.8}},
+      {"types": ["string", "attr-value"], "style": {"color": "#a5e2b7"}},
+      {"types": ["punctuation", "operator"], "style": {"color": "#e5edf6"}},
+      {"types": ["entity", "url", "symbol", "number", "boolean", "variable", "constant", "property", "regex", "inserted"], "style": {"color": "#7fdbe6"}},
+      {"types": ["atrule", "attr-name"], "style": {"color": "#9bc8ff"}},
+      {"types": ["function", "deleted"], "style": {"color": "#ffd1d1"}},
+      {"types": ["function-variable"], "style": {"color": "#c4b5fd"}},
+      {"types": ["tag", "selector", "keyword"], "style": {"color": "#9bc8ff"}}
+    ]
+  }
+}

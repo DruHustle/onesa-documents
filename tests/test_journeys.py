@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import json
+import re
 import sqlite3
 import tempfile
 import time
@@ -663,7 +664,7 @@ class Journeys(unittest.TestCase):
 
     def test_draft_json_authentication_and_body_limit_precede_parse(self):
         route = "/api/documents/old-42/drafts"
-        large = b" " * 2_100_001
+        large = b" " * 12_100_001
         anonymous = self.client.post(
             route,
             content=large,
@@ -706,7 +707,7 @@ class Journeys(unittest.TestCase):
         cb = self.initiate(BOOKMARK)
         fail = self.client.get(cb)
         self.assertEqual(fail.status_code, 503)
-        self.assertIn("Retry sign-in for this document", fail.text)
+        self.assertIn("Try again</a>", fail.text)
         self.online = True
         result = self.client.get(self.initiate(BOOKMARK))
         self.assertEqual(result.headers["location"], BOOKMARK)
@@ -728,7 +729,7 @@ class Journeys(unittest.TestCase):
                 callback = self.initiate(BOOKMARK)
                 response = client.get(callback)
                 self.assertEqual(response.status_code, 503)
-                self.assertIn("Retry sign-in for this document", response.text)
+                self.assertIn("Try again</a>", response.text)
 
     def test_corrupt_jwks_cache_and_invalid_provider_reply_fail_closed(self):
         # Corrupt but valid JSON on disk must never yield a 500 error or
@@ -1502,7 +1503,7 @@ class Journeys(unittest.TestCase):
         self.assertIn("Drawings · Updated 15 Oct 2026 · Revision 02", page)
         self.assertIn("15 Oct 2026, 10:00 CEST · by you", page)
         self.assertIn('<h2 id="files">Attachments</h2>', page)
-        self.assertIn('<a download href="/api/attachments/drawing42">drawing.pdf</a><small>PDF · 13 bytes</small>', page)
+        self.assertIn('<a href="/files/drawing42">drawing.pdf</a><small>PDF · 13 bytes</small>', page)
         self.assertEqual(
             self.client.get("/api/documents/old-42", headers=self.bearer()).json()["attachments"][0]["size"], 13
         )
@@ -1718,6 +1719,15 @@ class Journeys(unittest.TestCase):
         with catalog.connection(self.database) as db:
             return db.execute("SELECT id FROM revisions WHERE approved=0").fetchone()["id"]
 
+    def decide(self, rid, decision, note="", **fields):
+        """Post the review form with the published version its page was compared with."""
+        detail = self.client.get("/review/old-42/" + rid).text
+        shown = re.search(r'name="current" value="([^"]+)"', detail)
+        fields = {"current": shown[1] if shown else "", **fields}
+        return self.client.post(
+            "/review/old-42/" + rid, data={"decision": decision, "note": note, **fields}, headers={"Origin": WEB}
+        )
+
     def test_administrators_review_and_publish_drafts_with_their_files(self):
         rid = self.review_setup()
         self.assertIn("is waiting for approval", self.client.get(BOOKMARK).text)
@@ -1735,9 +1745,7 @@ class Journeys(unittest.TestCase):
         self.assertEqual(
             self.client.post("/review/old-42/" + rid, data={"decision": "publish", "note": ""}).status_code, 403
         )
-        done = self.client.post(
-            "/review/old-42/" + rid, data={"decision": "publish", "note": ""}, headers={"Origin": WEB}
-        )
+        done = self.decide(rid, "publish")
         self.assertEqual(done.headers["location"], "/review?done=published")
         self.assertIn("No drafts are waiting for review.", self.client.get("/review?done=published").text)
         with catalog.connection(self.database) as db:
@@ -1796,6 +1804,385 @@ class Journeys(unittest.TestCase):
         self.assertNotIn("mailto:", self.client.get("/help").text)
         self.switch_to(MEMBER)
         self.assertIn('<a href="mailto:rev@example.test">Rev Reviewer</a>', self.client.get("/help").text)
+
+    # Reviewing over a published version that moved on.
+
+    def second_editor_draft(self):
+        """Two drafts of the same published version, by two editors."""
+        first = self.review_setup()
+        with catalog.connection(self.database) as db:
+            db.execute(
+                "INSERT INTO revisions VALUES('old-42','other-draft',?,'2026-10-16T08:00:00Z','Other title','Other text','',0)",
+                (PORTAL,),
+            )
+        self.switch_to(REVIEWER)
+        return first, "other-draft"
+
+    def test_publishing_never_replaces_a_version_the_reviewer_did_not_see(self):
+        first, second = self.second_editor_draft()
+        open_page = self.client.get("/review/old-42/" + second).text
+        self.assertIn('name="current" value="02"', open_page)
+        self.assertNotIn("published version changed after this draft", open_page)
+        self.assertEqual(self.decide(first, "publish").headers["location"], "/review?done=published")
+        # The page opened earlier compared this draft with revision 02.
+        for stale in ("02", ""):
+            late = self.decide(second, "publish", current=stale)
+            self.assertEqual(late.headers["location"], "/review?done=changed")
+        current = self.client.get("/api/documents/old-42", headers=self.bearer()).json()
+        self.assertEqual(current["title"], "Pump drawing v3")
+        # Opened again, the page warns: publication counts, not when a draft was written.
+        with catalog.connection(self.database) as db:
+            db.execute("UPDATE revisions SET created='2026-10-15T09:00:00Z' WHERE id=?", (first,))
+        self.assertIn("published version changed after this draft", self.client.get("/review/old-42/" + second).text)
+        self.assertEqual(self.decide(second, "publish").headers["location"], "/review?done=published")
+
+    def test_updated_dates_and_edit_warning_use_the_time_of_publication(self):
+        rid = self.review_setup()
+        self.switch_to(REVIEWER)
+        self.decide(rid, "publish")
+        with catalog.connection(self.database) as db:
+            db.execute("UPDATE revisions SET created='2026-10-20T08:00:00Z' WHERE id=?", (rid,))
+            db.execute("UPDATE reviews SET decided='2026-11-18T09:00:00Z' WHERE revision=?", (rid,))
+            db.execute(
+                "INSERT INTO revisions VALUES('old-42','mine',?,'2026-11-01T08:00:00Z','Mine','Mine','',0)", (EDITOR,)
+            )
+        self.assertIn("Updated 18 Nov 2026", self.client.get("/").text)
+        self.assertIn("Updated 18 Nov 2026", self.client.get(BOOKMARK).text)
+        self.switch_to(EDITOR)
+        self.assertIn("A newer version was published after you saved this draft", self.client.get("/edit/old-42").text)
+
+    # Sessions that lapse on a form or a file.
+
+    def test_sharing_after_the_session_lapses_returns_to_the_document(self):
+        self.meet(PORTAL, "Pat Portal", "pat@example.test")
+        self.switch_to(EDITOR)
+        self.lapse_session()
+        # The Origin check still comes first.
+        self.assertEqual(self.share("pat@example.test", origin="https://evil.example.test").status_code, 403)
+        remove = self.client.post("/share/old-42/remove", data={"principal": MEMBER}, headers={"Origin": WEB})
+        for answer in (self.share("pat@example.test"), remove):
+            self.assertEqual(answer.status_code, 303)
+            self.assertEqual(
+                parse_qs(urlsplit(answer.headers["location"]).query)["next"], [BOOKMARK + "?share=again"]
+            )
+        self.assertEqual(self.grants(), {EDITOR: "edit", MEMBER: "read"})
+        self.switch_to(EDITOR)
+        self.assertIn("wasn't changed", self.client.get(BOOKMARK + "?share=again").text)
+        # A browser without a session learns nothing about the document.
+        self.client.cookies.clear()
+        self.assertEqual(self.share("pat@example.test").headers["location"], "/sign-in")
+        # API callers keep their plain answer.
+        denied = self.client.post(
+            "/share/old-42", data={"email": "pat@example.test"},
+            headers={"Origin": WEB, **self.bearer(EDITOR, exp=int(time.time()) - 1)},
+        )
+        self.assertEqual(denied.status_code, 401)
+
+    def test_review_note_survives_a_lapsed_session_for_the_same_reviewer(self):
+        rid = self.review_setup()
+        self.switch_to(REVIEWER)
+        self.lapse_session()
+        answer = self.client.post(
+            "/review/old-42/" + rid, data={"decision": "return", "note": "Add the pump curve"}, headers={"Origin": WEB}
+        )
+        self.assertEqual(answer.status_code, 303)
+        self.assertEqual(
+            parse_qs(urlsplit(answer.headers["location"]).query)["next"], ["/review/old-42/" + rid]
+        )
+        with catalog.connection(self.database) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM reviews").fetchone()[0], 0)
+        # Another reviewer never sees the note.
+        self.meet(ADMIN, "Other Admin", "admin@example.test", admin=True)
+        self.grant(ADMIN, "read")
+        other = self.client.get(
+            "/review/old-42/" + rid,
+            headers=self.bearer(ADMIN, **{"https://onesa.eu/claims/roles": ["administrator"]}),
+        )
+        self.assertEqual(other.status_code, 200)
+        self.assertNotIn("Add the pump curve", other.text)
+        self.switch_to(REVIEWER)
+        page = self.client.get("/review/old-42/" + rid).text
+        self.assertIn("still waiting for your decision", page)
+        self.assertIn(">Add the pump curve</textarea>", page)
+        self.assertEqual(self.decide(rid, "return", "Add the pump curve").headers["location"], "/review?done=returned")
+        with catalog.connection(self.database) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM review_notes").fetchone()[0], 0)
+        # Without any session to recognise, the note is given back on the page.
+        self.client.cookies.clear()
+        lost = self.client.post(
+            "/review/old-42/" + rid, data={"decision": "return", "note": "Keep me"}, headers={"Origin": WEB}
+        )
+        self.assertEqual(lost.status_code, 401)
+        self.assertIn("Keep me</textarea>", lost.text)
+
+    def test_file_links_renew_a_lapsed_session_and_check_access(self):
+        self.switch_to(MEMBER)
+        self.assertIn('href="/files/drawing42"', self.client.get(BOOKMARK).text)
+        file = self.client.get("/files/drawing42")
+        self.assertEqual(file.content, self.attachment)
+        self.assertTrue(file.headers["content-disposition"].startswith("attachment;"))
+        self.lapse_session()
+        answer = self.client.get("/files/drawing42")
+        self.assertEqual(answer.status_code, 303)
+        self.assertEqual(answer.headers["location"], "/sign-in?next=%2Ffiles%2Fdrawing42")
+        self.assertEqual(self.client.get(self.initiate("/files/drawing42")).headers["location"], "/files/drawing42")
+        outsider = self.client.get("/files/drawing42", headers={**self.bearer(PORTAL), "Accept": "text/html"})
+        self.assertEqual(outsider.status_code, 404)
+        self.assertIn("File unavailable", outsider.text)
+
+    # Unsaved text.
+
+    def test_text_from_an_interrupted_renewal_waits_for_its_author(self):
+        self.switch_to(EDITOR)
+        self.lapse_session()
+        saving = self.save_form("Kept title", "Kept text")
+        interrupted = parse_qs(urlsplit(saving.headers["location"]).query)["state"][0]
+        # Someone else signs in on this browser first and sees nothing.
+        self.switch_to(MEMBER)
+        self.assertNotIn("changes that weren't saved", self.client.get("/").text)
+        self.assertEqual(self.client.get("/drafts/recovered").headers["location"], "/")
+        self.switch_to(EDITOR)
+        self.assertIn("changes that weren't saved", self.client.get("/").text)
+        self.assertIn("changes to this document that weren't saved", self.client.get(BOOKMARK).text)
+        self.assertIn("Kept text</textarea>", self.client.get("/drafts/recovered").text)
+        with catalog.connection(self.database) as db:
+            expires = db.execute("SELECT expires FROM pending_drafts").fetchone()[0]
+        self.assertGreater(expires, time.time() + 3000)
+        self.assertTrue(interrupted)
+        self.save_form("Kept title", "Kept text")
+        self.assertEqual(self.client.get("/drafts/recovered").headers["location"], "/")
+
+    def test_two_tabs_can_sign_in_at_the_same_time(self):
+        self.switch_to(EDITOR)
+        self.lapse_session()
+        saving = self.save_form("Tab one", "Text from tab one")
+        first = parse_qs(urlsplit(saving.headers["location"]).query)
+        second = self.initiate("/review")
+        # Tab two finishes first; tab one still saves its text afterwards.
+        self.signer_uid = EDITOR
+        self.assertEqual(self.client.get(second).headers["location"], "/review")
+        self.auth = first
+        done = self.client.get("/callback?code=fixture-code&state=" + first["state"][0])
+        self.assertEqual(done.headers["location"], BOOKMARK + "?draft=saved")
+        with catalog.connection(self.database) as db:
+            self.assertEqual(db.execute("SELECT body FROM revisions WHERE approved=0").fetchone()[0], "Text from tab one")
+        # Each attempt still works only once, and the shared binding is gone.
+        self.assertEqual(self.client.get(second).status_code, 400)
+        self.assertNotIn("__Host-docs-challenge", self.client.cookies)
+
+    def test_another_browser_cannot_finish_a_sign_in(self):
+        callback = self.initiate(BOOKMARK)
+        other = self.start()
+        other.get("/sign-in")
+        self.assertEqual(other.get(callback).status_code, 400)
+        self.assertEqual(self.client.get(callback).status_code, 303)
+
+    def test_expired_sign_in_offers_the_original_destination(self):
+        callback = self.initiate(BOOKMARK)
+        with catalog.connection(self.database) as db:
+            db.execute("UPDATE challenges SET expires=1")
+        late = self.client.get(callback, headers={"Accept": "text/html"})
+        self.assertEqual(late.status_code, 400)
+        self.assertIn('href="/sign-in?next=' + BOOKMARK.replace("/", "%2F") + '">Sign in again</a>', late.text)
+
+    def test_wrong_account_can_switch_to_another_one(self):
+        callback = self.initiate(BOOKMARK) + "&error=access_denied&error_description=" + (
+            "Onesa+access+is+unavailable+for+this+application."
+        )
+        page = self.client.get(callback.replace("code=fixture-code&", "")).text
+        self.assertIn(
+            'href="/sign-in?prompt=login&amp;next=' + BOOKMARK.replace("/", "%2F") + '">Use a different account</a>', page
+        )
+        start = self.client.get("/sign-in?prompt=login&next=" + BOOKMARK)
+        self.assertEqual(parse_qs(urlsplit(start.headers["location"]).query)["prompt"], ["login"])
+        blocked = self.client.get(
+            BOOKMARK, headers={**self.bearer(products=[]), "Accept": "text/html"}
+        )
+        self.assertEqual(blocked.status_code, 403)
+        self.assertIn("Use a different account</a>", blocked.text)
+
+    # Reading.
+
+    def test_format_and_links_stay_the_same_after_an_edit_is_published(self):
+        source = "https://github.com/DruHustle/example/blob/" + "a" * 40 + "/docs/guide/setup.md"
+        with catalog.connection(self.database) as db:
+            db.execute("UPDATE revisions SET source=?,body=? WHERE id='02'", (source, "[Next](../next.md)"))
+        rid = self.review_setup()
+        body = "graph TD is plain text here\n\n[Next](../next.md) [Top](#top) [Here](/docs/a/b) ![Plan](plan.png)"
+        self.save_form("Pump drawing v3", body)
+        with catalog.connection(self.database) as db:
+            rid = db.execute("SELECT id FROM revisions WHERE approved=0 ORDER BY rowid DESC").fetchone()[0]
+        self.switch_to(REVIEWER)
+        base = "https://github.com/DruHustle/example/blob/" + "a" * 40 + "/docs/"
+        for view in ("/review/old-42/" + rid, BOOKMARK):
+            page = self.client.get(view).text
+            if view == BOOKMARK:
+                self.decide(rid, "publish")
+                page = self.client.get(view).text
+                self.assertNotIn("View the approved source", page)
+            self.assertNotIn("Diagram source", page)
+            self.assertIn('<a href="' + base + 'next.md">Next</a>', page)
+            self.assertIn('<a href="#top">Top</a> <a href="/docs/a/b">Here</a>', page)
+            self.assertIn('<a href="' + base + 'guide/plan.png">Image: Plan</a>', page)
+
+    def test_relative_links_without_a_known_source_are_plain_text(self):
+        from internal_documents import render
+
+        shown, _ = render.markdown("[*Next* step](next.md) and ![Plan](plan.png) [Web](https://example.test/a)", "T")
+        self.assertEqual(
+            shown, '<p><em>Next</em> step and Image: Plan <a href="https://example.test/a">Web</a></p>\n'
+        )
+
+    def test_headings_never_take_the_page_s_own_ids(self):
+        from internal_documents import render
+
+        shown, outline = render.markdown("## Sharing\n\n## Changes\n\n## Share-hint", "T")
+        self.assertEqual([slug for slug, _ in outline], ["sharing-2", "changes-2", "share-hint-2"])
+
+    def test_checklists_show_boxes_without_bullets(self):
+        from internal_documents import render
+
+        shown, _ = render.markdown("- [ ] Pump\n- [x] Valve\n\nText\n\n- plain", "T")
+        self.assertIn('<ul class="checklist">\n<li>☐ Pump</li>\n<li>☑ Valve</li>', shown)
+        self.assertIn("<ul>\n<li>plain</li>", shown)
+
+    def test_search_ignores_case_beyond_ascii(self):
+        self.add_document("lager", "engineering", "Übersicht Lagerhöhe", "Maße der Straße", "/docs/lager/plan")
+        for words in ("übersicht", "ÜBERSICHT", "lagerHÖHE", "maße", "MASSE", "strasse", "u\u0308bersicht"):
+            with self.subTest(words):
+                found = self.client.get("/api/documents", params={"q": words}, headers=self.bearer()).json()
+                self.assertEqual([row["id"] for row in found], ["lager"])
+
+    def test_published_edits_are_numbered_while_imported_names_stay(self):
+        rid = self.review_setup()
+        self.switch_to(REVIEWER)
+        self.decide(rid, "publish")
+        page = self.client.get(BOOKMARK).text
+        self.assertIn(" · Version 2</p>", page)
+        self.assertIn("<li>Version 2 (current)<small>", page)
+        self.assertIn("<li>Revision 02<small>", page)
+        self.assertNotIn("Revision " + rid, page)
+
+    # Sharing and roles.
+
+    def test_edit_access_without_the_editor_role_is_explained(self):
+        self.meet(PORTAL, "Pat Portal", "pat@example.test")
+        self.meet(REVIEWER, "Rev Reviewer", "rev@example.test", admin=True)
+        self.grant(REVIEWER, "read")
+        self.switch_to(REVIEWER)
+        # The role is unknown for people last seen before it was recorded.
+        with catalog.connection(self.database) as db:
+            db.execute("DELETE FROM people_roles WHERE id=?", (PORTAL,))
+        self.assertIn("share=added", self.share("pat@example.test", permission="edit").headers["location"])
+        self.assertNotIn("until their account has the editor role", self.client.get(BOOKMARK).text)
+        self.assertIn("share=read", self.share("pat@example.test", permission="read").headers["location"])
+        self.assertIn("Access changed to Can read.", self.client.get(BOOKMARK + "?share=read").text)
+        self.assertIn("share=same", self.share("pat@example.test", permission="read").headers["location"])
+        with catalog.connection(self.database) as db:
+            db.execute("INSERT INTO people_roles VALUES(?,0)", (PORTAL,))
+        self.assertIn("share=no-role", self.share("pat@example.test", permission="edit").headers["location"])
+        page = self.client.get(BOOKMARK + "?share=no-role").text
+        self.assertIn("they can only read for now", page)
+        self.assertIn("Can only read until their account has the editor role", page)
+
+    def test_administrators_choose_between_accounts_with_the_same_email(self):
+        twin = "12345678-0000-4000-b000-000000000009"
+        self.meet(PORTAL, "Pat Portal", "pat@example.test")
+        self.meet(twin, "Pat Twin", "pat@example.test")
+        self.meet(REVIEWER, "Rev Reviewer", "rev@example.test", admin=True)
+        self.grant(REVIEWER, "read")
+        self.switch_to(REVIEWER)
+        before = self.grants()
+        page = self.share("pat@example.test")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("Which account do you mean?", page.text)
+        self.assertIn("Pat Twin", page.text)
+        self.assertEqual(self.grants(), before)
+
+        def choose(principal):
+            return self.client.post(
+                "/share/old-42", headers={"Origin": WEB},
+                data={"email": "pat@example.test", "permission": "read", "principal": principal},
+            )
+
+        # Only an account that really uses the address can be chosen.
+        self.assertIn("Which account do you mean?", choose(ADMIN).text)
+        self.assertEqual(self.grants(), before)
+        self.assertIn("share=added", choose(twin).headers["location"])
+        self.assertEqual(self.grants(), {**before, twin: "read"})
+
+    def test_editor_learns_when_no_administrator_can_review_a_draft(self):
+        self.meet(REVIEWER, "Rev Reviewer", "rev@example.test", admin=True)
+        self.switch_to(EDITOR)
+        self.save_form("Pump drawing v3", "New")
+        for address in (BOOKMARK, BOOKMARK + "?draft=saved"):
+            self.assertIn("your draft may not be reviewed", self.client.get(address).text)
+        self.share("rev@example.test")
+        for address in (BOOKMARK, BOOKMARK + "?draft=saved"):
+            self.assertNotIn("your draft may not be reviewed", self.client.get(address).text)
+
+    def test_administrators_not_seen_for_months_are_not_offered(self):
+        self.meet(REVIEWER, "Rev Reviewer", "rev@example.test", admin=True)
+        with catalog.connection(self.database) as db:
+            self.assertEqual([row["id"] for row in catalog.administrators(db)], [REVIEWER])
+            db.execute("UPDATE people SET seen=strftime('%Y-%m-%dT%H:%M:%fZ','now','-91 days')")
+            self.assertEqual(catalog.administrators(db), [])
+
+    def test_existing_store_gains_the_new_tables_and_keeps_its_records(self):
+        self.meet(REVIEWER, "Rev Reviewer", "rev@example.test", admin=True)
+        with catalog.connection(self.database) as db:
+            before = [tuple(row) for row in db.execute("SELECT * FROM people")]
+            db.execute("DROP TABLE people_roles")
+            db.execute("DROP TABLE review_notes")
+        self.assertEqual(self.client.get("/readyz").status_code, 503)
+        self.client = self.start()
+        self.assertEqual(self.client.get("/readyz").status_code, 200)
+        with catalog.connection(self.database) as db:
+            self.assertEqual([tuple(row) for row in db.execute("SELECT * FROM people")], before)
+            self.assertFalse(catalog.not_an_editor(db, REVIEWER))
+
+    # Forms.
+
+    def test_long_and_untitled_drafts_come_back_to_the_editor(self):
+        self.switch_to(EDITOR)
+        # Percent encoding makes this text far larger than its two million characters.
+        saved = self.save_form("Long", "ä" * 1_000_000)
+        self.assertEqual(saved.headers["location"], BOOKMARK + "?draft=saved")
+        for title, body, message in (
+            ("   ", "Text to keep", "A document needs a title."),
+            ("t" * 513, "Text to keep", "A title can have up to 512 characters."),
+            ("Fine", "Text to keep" + "x" * 2_000_000, "This text has 2,000,012."),
+        ):
+            answer = self.save_form(title, body)
+            self.assertEqual(answer.status_code, 422)
+            self.assertIn(message, answer.text)
+            self.assertIn("Text to keep", answer.text)
+        self.save_form("  Trimmed  ", "Text")
+        with catalog.connection(self.database) as db:
+            titles = [row[0] for row in db.execute("SELECT title FROM revisions WHERE approved=0 ORDER BY rowid")]
+        self.assertEqual(titles, ["Long", "Trimmed"])
+        # Someone who never signed in here can't make the service read that much.
+        self.client.cookies.clear()
+        self.assertEqual(self.save_form("Long", "ä" * 1_000_000).status_code, 413)
+
+    def test_head_requests_answer_pages_but_never_use_up_sign_in_state(self):
+        self.assertEqual(self.client.head("/").status_code, 200)
+        self.assertEqual(self.client.head("/readyz").status_code, 200)
+        page = self.client.head("/help")
+        self.assertEqual((page.status_code, page.content), (200, b""))
+        self.assertGreater(int(page.headers["content-length"]), 0)
+        self.assertEqual(self.client.head(BOOKMARK).status_code, 303)
+        callback = self.initiate(BOOKMARK)
+        self.assertEqual(self.client.head(callback).status_code, 405)
+        self.assertEqual(self.client.head("/sign-in").status_code, 405)
+        self.assertEqual(self.client.get(callback).status_code, 303)
+
+    def test_page_titles_name_searches_and_collections(self):
+        self.assertIn("<title>Search: pump · Internal Documents</title>", self.client.get("/?q=pump", headers=self.bearer()).text)
+        self.assertIn(
+            "<title>Engineering documents · Internal Documents</title>",
+            self.client.get("/?collection=engineering", headers=self.bearer()).text,
+        )
 
 if __name__ == "__main__":
     unittest.main()

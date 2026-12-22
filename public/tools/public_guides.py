@@ -74,3 +74,4 @@ def publish(stage, public):
         raise ValueError("Unreviewed public guide input")
     if apply(stage, json.loads(raw)) != expected["files"]:
         raise ValueError("Public guide output differs from reviewed edition")
+    return expected["files"]

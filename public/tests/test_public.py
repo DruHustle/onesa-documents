@@ -48,10 +48,21 @@ class PublicEdition(unittest.TestCase):
             expected = release["files"] | release["display_name_files"]
             pins = json.loads((edition.ROOT / "discovery_hashes.json").read_text())
             self.assertEqual(hashlib.sha256(json.dumps(pins, sort_keys=True).encode()).hexdigest(),
-                             "9ed0ebfe781e047ea64ee72c592799ab40a61b7a5540f9c824fe1fb1715baaea")
+                             "c0cf253fa72669268c9c19973b9a0a2bde135963226df2b155dc59a5231f668b")
             self.assertEqual(len(pins["files"]), 15)
             self.assertTrue(pins["files"].keys() <= expected.keys())
             expected.update(pins["files"])
+            # The last step's result is pinned as well: new names, then new bytes.
+            refined = json.loads((edition.ROOT / "refinements_hashes.json").read_text())
+            self.assertEqual(hashlib.sha256(json.dumps(refined, sort_keys=True).encode()).hexdigest(),
+                             "bbfde3e09e0ada42121dd46dc03c753a2379e29bded2a7a731ae9695c883cd0d")
+            self.assertEqual((len(refined["renamed"]), len(refined["files"])), (25, 59))
+            self.assertTrue(refined["renamed"].keys() <= expected.keys())
+            for old, new in refined["renamed"].items():
+                expected[new] = expected.pop(old)
+            # Only the Cloudflare Pages rules are new files.
+            self.assertEqual(refined["files"].keys() - expected.keys(), {"_headers", "_redirects"})
+            expected.update(refined["files"])
             import check_discovery
             self.assertEqual(check_discovery.check(output), [])
             tutorial = (output / "tutorials.html").read_text()

@@ -9,7 +9,7 @@ Policy still blocks scripts, styles from elsewhere and remote images.
 import html
 import json
 import re
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 from markdown_it import MarkdownIt
 
@@ -29,7 +29,9 @@ MERMAID = re.compile(
 )
 CHECKBOX = re.compile(r"\[([ xX])\] ")
 # IDs the page itself uses; headings inside a document never take them.
-RESERVED = {"main", "title", "files", "about", "edit", "history", "toc", "body-hint"}
+RESERVED = {
+    "main", "title", "files", "about", "edit", "history", "toc", "body-hint", "sharing", "share-hint", "changes",
+}
 
 
 def kind(source, body):
@@ -50,12 +52,55 @@ def kind(source, body):
     return "markdown"
 
 
+def _address(value, source):
+    """Where a link in a document leads, or None when that isn't known.
+
+    Imported documents link to their neighbours by relative path. Those paths
+    belong to the file's original location, not to its address here.
+    """
+    try:
+        parts = urlsplit(value)
+        if parts.scheme or parts.netloc or value.startswith("#"):
+            return value
+        # Links written here use this site's own addresses.
+        if value == "/" or value.startswith("/docs/"):
+            return value
+        base = urlsplit(source or "")
+        if base.scheme != "https" or not base.netloc or not value:
+            return None
+        return urljoin(source, value)
+    except ValueError:
+        return None
+
+
+def _resolve_links(tokens, source):
+    """Point relative links at the original files; without one, keep only the text."""
+    for token in tokens:
+        kept, dropped = [], []
+        for child in token.children or []:
+            if child.type == "link_open":
+                address = _address(child.attrGet("href") or "", source)
+                dropped.append(address is None)
+                if address is None:
+                    continue
+                child.attrSet("href", address)
+            elif child.type == "link_close" and dropped.pop():
+                continue
+            elif child.type == "image":
+                child.attrSet("src", _address(child.attrGet("src") or "", source) or "")
+            kept.append(child)
+        if token.children:
+            token.children = kept
+
+
 def _image(self, tokens, idx, options, env):
     # Remote images are blocked by the CSP and relative ones aren't served, so
     # show a link with the image's description instead of a broken picture.
     token = tokens[idx]
     alt = self.renderInlineAsText(token.children or [], options, env).strip() or "image"
-    return '<a href="' + html.escape(token.attrGet("src") or "", quote=True) + '">Image: ' + html.escape(alt) + "</a>"
+    if not token.attrGet("src"):
+        return "Image: " + html.escape(alt)
+    return '<a href="' + html.escape(token.attrGet("src"), quote=True) + '">Image: ' + html.escape(alt) + "</a>"
 
 
 def _table_open(self, tokens, idx, options, env):
@@ -95,10 +140,11 @@ def _slug(text, used):
     return slug
 
 
-def markdown(body, title):
+def markdown(body, title, source=""):
     """Return the HTML and the outline [(id, text)] of the top-level sections."""
     env = {}
     tokens = MARKDOWN.parse(body, env)
+    _resolve_links(tokens, source)
     # The page already shows the title as its only h1.
     if (
         len(tokens) >= 3
@@ -108,7 +154,12 @@ def markdown(body, title):
     ):
         tokens = tokens[3:]
     # Checklists ("- [ ] step") read as boxes rather than brackets.
+    lists = []
     for index, token in enumerate(tokens):
+        if token.type in ("bullet_list_open", "ordered_list_open"):
+            lists.append(token)
+        elif token.type in ("bullet_list_close", "ordered_list_close"):
+            lists.pop()
         if (
             token.type == "inline" and index >= 2
             and tokens[index - 1].type == "paragraph_open" and tokens[index - 2].type == "list_item_open"
@@ -118,6 +169,9 @@ def markdown(body, title):
             box = CHECKBOX.match(first.content)
             if box:
                 first.content = ("☑ " if box.group(1) in "xX" else "☐ ") + first.content[box.end():]
+                # The box takes the place of the bullet.
+                if lists[-1].type == "bullet_list_open":
+                    lists[-1].attrSet("class", "checklist")
     levels = [int(token.tag[1]) for token in tokens if token.type == "heading_open"]
     shift = 2 - min(levels) if levels else 0
     used, outline = set(RESERVED), []
@@ -137,7 +191,7 @@ def document(source, body, title):
     """The reading view of a document: (html, outline, kind)."""
     found = kind(source, body)
     if found == "markdown":
-        rendered, outline = markdown(body, title)
+        rendered, outline = markdown(body, title, source)
         return '<div class="prose">' + rendered + "</div>", outline, found
     if found == "text":
         return '<div class="prose"><pre class="text">' + html.escape(body) + "</pre></div>", [], found

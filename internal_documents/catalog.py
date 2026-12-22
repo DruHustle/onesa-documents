@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -30,6 +31,10 @@ CREATE TABLE IF NOT EXISTS imports(digest TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS people(
  id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, admin INTEGER NOT NULL, seen TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS people_email ON people(email);
+CREATE TABLE IF NOT EXISTS people_roles(id TEXT PRIMARY KEY, editor INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS review_notes(
+ principal TEXT NOT NULL, document TEXT NOT NULL, revision TEXT NOT NULL, note TEXT NOT NULL,
+ expires INTEGER NOT NULL, PRIMARY KEY(principal,document,revision));
 CREATE TABLE IF NOT EXISTS reviews(
  document TEXT NOT NULL, revision TEXT NOT NULL, reviewer TEXT NOT NULL,
  decision TEXT NOT NULL CHECK(decision IN ('published','returned')), note TEXT NOT NULL, decided TEXT NOT NULL,
@@ -48,6 +53,8 @@ REQUIRED_COLUMNS = {
     "attachments": {"id", "document", "revision", "name", "digest"},
     "imports": {"digest"},
     "people": {"id", "name", "email", "admin", "seen"},
+    "people_roles": {"id", "editor"},
+    "review_notes": {"principal", "document", "revision", "note", "expires"},
     "reviews": {"document", "revision", "reviewer", "decision", "note", "decided"},
     "challenges": {"state", "binding", "verifier", "nonce", "destination", "expires"},
     "sessions": {"id", "access_token", "expires"},
@@ -76,6 +83,13 @@ def identifier(value):
     return value
 
 
+def fold(text):
+    """Text for case-insensitive matching. SQLite's lower() only knows ASCII."""
+    if not isinstance(text, str):
+        return ""
+    return text.lower() if text.isascii() else unicodedata.normalize("NFC", text).casefold()
+
+
 @contextmanager
 def connection(path, *, timeout=15):
     path = Path(path)
@@ -84,6 +98,7 @@ def connection(path, *, timeout=15):
     db = sqlite3.connect(path, timeout=timeout)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys=ON")
+    db.create_function("fold", 1, fold, deterministic=True)
     try:
         with db:
             yield db
@@ -248,11 +263,20 @@ def import_snapshot(path, manifest, digest):
 
 JOIN = """ FROM documents d JOIN grants g ON g.document=d.id AND g.permission IN ('read','edit')
 JOIN revisions r ON r.document=d.id AND r.id=d.current AND r.approved=1 """
-FIELDS = "d.id,d.collection,d.product,d.discipline,d.bookmark,d.author,r.title,r.id AS revision,g.permission"
+# When a revision reached readers. A draft keeps the time it was saved, which can
+# be long before an administrator published it.
+def published(revision):
+    return (
+        "coalesce((SELECT p.decided FROM reviews p WHERE p.document=" + revision + ".document"
+        " AND p.revision=" + revision + ".id AND p.decision='published')," + revision + ".created)"
+    )
+
+
+FIELDS = "d.id,d.collection,d.product,d.discipline,d.bookmark,d.author,r.title,r.id AS revision,g.permission,r.created," + published("r") + " AS published"
 
 
 HAYSTACK = (
-    "lower(d.collection || char(10) || r.title || char(10) || d.product"
+    "fold(d.collection || char(10) || r.title || char(10) || d.product"
     # Preserve searches for the original label as well as the current product name.
     " || CASE WHEN d.product='AI Platform' THEN char(10) || 'Onesa AI' ELSE '' END"
     " || char(10) || d.discipline || char(10) || r.body)"
@@ -267,18 +291,17 @@ def terms(query):
 
 
 def search(db, uid, query, engineering_only=False):
-    words = terms(query)
+    words = [fold(word) for word in terms(query)]
     # Each word must appear in the title, metadata or published text.
     # Documents whose title holds more of the words come first.
-    matches = "".join(" AND instr(" + HAYSTACK + ",lower(?))>0" for _ in words)
-    in_title = " + ".join(["(instr(lower(r.title),lower(?))>0)" for _ in words])
+    matches = "".join(" AND instr(" + HAYSTACK + ",?)>0" for _ in words)
+    in_title = " + ".join(["(instr(fold(r.title),?)>0)" for _ in words])
     rank = "(" + in_title + ") DESC," if words else ""
     return [
         dict(row)
         for row in db.execute(
             "SELECT "
             + FIELDS
-            + ",r.created"
             + JOIN
             + "WHERE g.principal=? AND (?=0 OR d.collection='engineering')"
             + matches
@@ -307,12 +330,25 @@ def latest_draft(db, uid, document_id):
     return dict(row)
 
 
+def format_source(revision):
+    """The source file that tells how to display a revision.
+
+    A revision edited here has no source of its own, so it keeps the format of
+    the newest approved revision that has one.
+    """
+    return (
+        "coalesce(nullif(" + revision + ".source,''),(SELECT f.source FROM revisions f WHERE f.document="
+        + revision + ".document AND f.approved=1 AND f.source<>'' ORDER BY julianday(f.created) DESC,"
+        "f.rowid DESC LIMIT 1),'')"
+    )
+
+
 def document(db, uid, key, bookmark=False, engineering_only=False):
     field = "d.bookmark" if bookmark else "d.id"
     row = db.execute(
         "SELECT "
         + FIELDS
-        + ",r.body,r.created,r.source,r.author AS revision_author"
+        + ",r.body,r.source,r.author AS revision_author," + format_source("r") + " AS format_source"
         + JOIN
         + "WHERE g.principal=? AND (?=0 OR d.collection='engineering') AND "
         + field
@@ -325,8 +361,9 @@ def document(db, uid, key, bookmark=False, engineering_only=False):
     result["revisions"] = [
         dict(revision)
         for revision in db.execute(
-            """SELECT id,author,created FROM revisions WHERE document=? AND approved=1
-               ORDER BY (id=?) DESC, julianday(created) DESC, id DESC""",
+            "SELECT r.id,r.author,r.created," + published("r") + """ AS published
+               FROM revisions r WHERE r.document=? AND r.approved=1
+               ORDER BY (r.id=?) DESC, julianday(published) DESC, r.id DESC""",
             (result["id"], result["revision"]),
         )
     ]
@@ -356,11 +393,14 @@ def attachment(db, uid, key, engineering_only=False):
     ).fetchone()
 
 
-def remember_person(db, uid, name, email, admin):
+def remember_person(db, uid, name, email, admin, editor=None):
     """Record who signed in, so colleagues can share with them by email.
 
     A sign-in without a name or verified email keeps the ones already known.
+    Whether they may edit documents at all is a role from Onesa Identity.
     """
+    if editor is not None:
+        db.execute("INSERT OR REPLACE INTO people_roles VALUES(?,?)", (uid, 1 if editor else 0))
     db.execute(
         """INSERT INTO people VALUES(?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
            ON CONFLICT(id) DO UPDATE SET
@@ -387,16 +427,37 @@ def people_with_email(db, email):
     return [
         dict(row)
         for row in db.execute(
-            "SELECT id,name,email FROM people WHERE email<>'' AND lower(email)=lower(?)", (email,)
+            "SELECT id,name,email,seen FROM people WHERE email<>'' AND lower(email)=lower(?) ORDER BY seen DESC",
+            (email,),
         )
     ]
+
+
+def not_an_editor(db, principal):
+    """True only when their last sign-in showed no editor or administrator role."""
+    row = db.execute("SELECT editor FROM people_roles WHERE id=?", (principal,)).fetchone()
+    return row is not None and not row["editor"]
+
+
+# The administrator role is only confirmed at sign-in, so a contact who hasn't
+# signed in for this long is no longer offered.
+RECENT_ADMIN = "p.admin=1 AND julianday(p.seen)>julianday('now','-90 days')"
+
+
+def has_reviewer(db, document_id):
+    """Whether a current administrator can open this document to review drafts."""
+    return db.execute(
+        "SELECT 1 FROM grants g JOIN people p ON p.id=g.principal WHERE g.document=? AND "
+        "g.permission IN ('read','edit') AND " + RECENT_ADMIN + " LIMIT 1", (document_id,)
+    ).fetchone() is not None
 
 
 def administrators(db):
     return [
         dict(row)
         for row in db.execute(
-            "SELECT id,name,email FROM people WHERE admin=1 AND email<>'' ORDER BY name,email"
+            "SELECT p.id,p.name,p.email FROM people p WHERE " + RECENT_ADMIN
+            + " AND p.email<>'' ORDER BY p.name,p.email"
         )
     ]
 
@@ -405,8 +466,9 @@ def access_list(db, document_id):
     return [
         dict(row)
         for row in db.execute(
-            """SELECT g.principal,g.permission,p.name,p.email FROM grants g
-               LEFT JOIN people p ON p.id=g.principal WHERE g.document=?
+            """SELECT g.principal,g.permission,p.name,p.email,x.editor FROM grants g
+               LEFT JOIN people p ON p.id=g.principal
+               LEFT JOIN people_roles x ON x.id=g.principal WHERE g.document=?
                ORDER BY g.permission='edit' DESC, coalesce(nullif(p.name,''),p.email,g.principal)""",
             (document_id,),
         )
@@ -451,7 +513,7 @@ def review_queue(db, uid, engineering_only=False, document_id=None):
         dict(row)
         for row in db.execute(
             "SELECT r.document,r.id,r.author,r.created,r.title,d.bookmark,d.collection,d.product,"
-            "cur.title AS current_title,cur.created AS current_created"
+            "cur.title AS current_title"
             + QUEUE + only + "ORDER BY julianday(r.created),r.rowid",
             (uid, engineering_only, *((document_id,) if document_id else ())),
         )
@@ -461,7 +523,8 @@ def review_queue(db, uid, engineering_only=False, document_id=None):
 def queued_draft(db, uid, document_id, revision, engineering_only=False):
     row = db.execute(
         "SELECT r.document,r.id,r.author,r.created,r.title,r.body,d.bookmark,d.current,"
-        "cur.title AS current_title,cur.body AS current_body,cur.created AS current_created,cur.source"
+        "cur.title AS current_title,cur.body AS current_body,"
+        + published("cur") + " AS current_published," + format_source("cur") + " AS source"
         + QUEUE + "AND r.document=? AND r.id=?",
         (uid, engineering_only, document_id, revision),
     ).fetchone()
