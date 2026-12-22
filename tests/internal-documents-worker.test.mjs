@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 import worker from "../deploy/cloudflare/internal-documents.mjs";
 
@@ -181,6 +182,18 @@ test("browsers get a readable outage page with a safe next step", async () => {
 
   const api = await worker.fetch(new Request(root + "/api/documents", { headers: html }), {});
   assert.equal(await api.text(), "Internal Documents is unavailable.\n");
+});
+
+test("the outage page never links to another host and shows the current mark", async () => {
+  const html = { Accept: "text/html" };
+  for (const path of ["//example.org/x", "///example.org/x", "/\\example.org/x"]) {
+    const page = await (await worker.fetch(new Request(root + path, { headers: html }), {})).text();
+    assert.match(page, /href="\/example\.org\/x">Try again<\/a>/);
+  }
+  const page = await (await worker.fetch(new Request(root + "/", { headers: html }), {})).text();
+  const mark = await readFile(new URL("../internal_documents/onesa-docs.svg", import.meta.url), "utf8");
+  const drawing = mark.slice(mark.indexOf("</title>") + "</title>".length).trim();
+  assert.ok(page.includes(drawing));
 });
 
 test("passes the service's own recovery pages but hides other server errors", async () => {

@@ -157,7 +157,8 @@ def build(output):
             )
         # Validate archive and publication paths before processing the reviewed guide update.
         import public_guides
-        public_guides.publish(stage, ROOT)
+        import refinements
+        refinements.publish(stage, ROOT, public_guides.publish(stage, ROOT))
         os.replace(stage, output)
 
 

@@ -15,12 +15,21 @@ for (const slug of ['company-portal','quickstart','release-notes','roadmap','tro
   summaries[slug] = description.replace('Set up the Onesa AI Platform','Set up Onesa AI').replaceAll('Onesa AI Platform','Onesa AI');
 }
 const pages = {};
+const corrections = [
+  ['sign in through the Company Portal.', 'sign in with your Onesa account.'],
+  ['On the second run, inspect the tool result for a count of three.', 'On the second run, the tool result shows 7 words, because the tool counts your whole question.'],
+];
 for (const route of ['assistant','tutorials']) {
   const help = route === 'assistant';
   const src = read('onesa-ai-platform-frontend/apps/docs/src/pages/'+(help?'assistant':'public-tutorials')+'.tsx');
   // Only the public, static help component belongs in the standalone edition.
-  const body = help ? src.slice(src.indexOf('function PublicHelp()'),src.indexOf('export default function Assistant'))
+  let body = help ? src.slice(src.indexOf('function PublicHelp()'),src.indexOf('export default function Assistant'))
                     : src.slice(src.indexOf('const lessons =')).replace('export default function','function');
+  // Reviewed corrections to the pinned text. Each must match once.
+  for (const [from, to] of help ? [] : corrections) {
+    if (body.split(from).length !== 2) throw new Error('Correction no longer matches: ' + from);
+    body = body.replace(from, to);
+  }
   const component = help ? 'PublicHelp' : 'Tutorials';
   const code = transformSync(body,{loader:'tsx',jsx:'transform',target:'es2020',legalComments:'none',charset:'utf8'}).code;
   const Link = ({to,children})=>React.createElement('a',{href:to},children);
